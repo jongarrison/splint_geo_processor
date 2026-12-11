@@ -4,7 +4,7 @@ Functions for identifying and extracting geometric features from breps.
 """
 
 import math
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from Rhino import RhinoDoc
 import Rhino.Geometry as rg
@@ -30,6 +30,80 @@ class ConeCreatorCLResult(NamedTuple):
     brep: rg.Brep
 
 
+def prepare_closed_curves(input_curves_closed: list[rg.Curve], direction_suggestion_curve: rg.Curve,
+                          seam_suggestion_line: Optional[rg.Line] = None, *,
+                          tolerance: Optional[float] = None) -> list[rg.Curve]:
+    """Copy planar simple closed curves, matching winding before choosing their seams.
+
+    Section normals must not be perpendicular to the reference's directed normal.
+    Use an infinite guide line, or the reference's original start point when omitted.
+    Reject multiple guide intersections and centered circular guides rather than guessing.
+    """
+    document = RhinoDoc.ActiveDoc
+    if tolerance is None:
+        tolerance = document.ModelAbsoluteTolerance if document is not None else 0.001
+    if not math.isfinite(tolerance) or tolerance <= 0.0:
+        raise FeatureIdentificationError("Curve preparation requires a positive finite tolerance")
+    if seam_suggestion_line is not None and (
+            not seam_suggestion_line.IsValid or seam_suggestion_line.Length <= tolerance):
+        raise FeatureIdentificationError("Seam guide must be a nondegenerate line")
+
+    def directed_normal(curve):
+        """Remove fitted-plane sign ambiguity using the curve's actual winding."""
+        if curve is None or not curve.IsValid or not curve.IsClosed:
+            raise FeatureIdentificationError("Curve preparation requires valid closed curves")
+        planar, plane = curve.TryGetPlane(tolerance)
+        if not planar or rg.Intersect.Intersection.CurveSelf(curve, tolerance).Count:
+            raise FeatureIdentificationError("Curve preparation requires planar simple curves")
+        orientation = curve.ClosedCurveOrientation(plane)
+        if orientation == rg.CurveOrientation.Undefined:
+            raise FeatureIdentificationError("Could not determine closed-curve winding")
+        normal = rg.Vector3d(plane.Normal)
+        if orientation == rg.CurveOrientation.Clockwise:
+            normal.Reverse()
+        return normal
+
+    reference_normal = directed_normal(direction_suggestion_curve)
+    reference_start = direction_suggestion_curve.PointAtStart
+    prepared = []
+    for source in input_curves_closed:
+        normal = directed_normal(source)
+        alignment = rg.Vector3d.Multiply(normal, reference_normal)
+        if abs(alignment) < 1e-8:
+            raise FeatureIdentificationError("Perpendicular section normals have ambiguous winding")
+        curve = source.DuplicateCurve()
+        if alignment < 0.0 and not curve.Reverse():
+            raise FeatureIdentificationError("Could not reverse closed-curve direction")
+        circular, circle = curve.TryGetCircle(tolerance)
+        if seam_suggestion_line is None:
+            if circular and circle.Plane.ClosestPoint(reference_start).DistanceTo(circle.Center) <= tolerance:
+                raise FeatureIdentificationError("Reference start lies on a circle's axis; seam is ambiguous")
+            success, parameter = curve.ClosestPoint(reference_start)
+        else:
+            guide = seam_suggestion_line
+            intersection_guide = guide
+            if abs(rg.Vector3d.Multiply(guide.Direction, normal)) <= 1e-8 * guide.Length:
+                _, plane = curve.TryGetPlane(tolerance)
+                intersection_guide = rg.Line(plane.ClosestPoint(guide.From), plane.ClosestPoint(guide.To))
+            intersections = rg.Intersect.Intersection.CurveLine(curve, intersection_guide, tolerance, tolerance)
+            if intersections.Count > 1 or any(event.IsOverlap for event in intersections):
+                raise FeatureIdentificationError("Seam guide intersects a curve more than once or overlaps it")
+            if circular and guide.ClosestPoint(circle.Center, False).DistanceTo(circle.Center) <= tolerance:
+                raise FeatureIdentificationError("Seam guide passes through a circle's center; seam is ambiguous")
+            bounds = [guide.ClosestParameter(point) for point in curve.GetBoundingBox(True).GetCorners()]
+            guide_curve = rg.LineCurve(guide.PointAt(min(bounds) - 1.0), guide.PointAt(max(bounds) + 1.0))
+            try:
+                success, curve_point, _ = curve.ClosestPoints(guide_curve)
+                if success:
+                    success, parameter = curve.ClosestPoint(curve_point)
+            finally:
+                guide_curve.Dispose()
+        if not success or not curve.ChangeClosedCurveSeam(parameter):
+            raise FeatureIdentificationError("Could not position closed-curve seam")
+        prepared.append(curve)
+    return prepared
+
+
 def ext_ln_pts_cl(start_point: rg.Point3d, mid_point: rg.Point3d,
                   extension_dist: float) -> ExtLnPtsCLResult:
     """Extend a center-to-landmark ray beyond its existing endpoint, leaving its start fixed.
@@ -49,44 +123,73 @@ def ext_ln_pts_cl(start_point: rg.Point3d, mid_point: rg.Point3d,
 
 def cone_creator_cl(splint_center_point: rg.Point3d, point_a: rg.Point3d,
                     point_b: rg.Point3d, point_c: rg.Point3d, *,
+                    far_extension_mm: float = 10.0, near_extension_mm: Optional[float] = None,
+                    loft_type: rg.LoftType = rg.LoftType.Normal, align_seams: bool = False,
                     debug=None) -> ConeCreatorCLResult:
     """Build a lip-relief cutter by lofting circles on three extended landmark rays.
 
-    Sections at normalized positions 0.1 and 1.0 make a truncated, possibly oblique
-    solid rather than an apex cone. Match the cluster's 10 mm one-ended extensions.
+    Default sections preserve Flex's normalized 0.1/1.0 construction. An explicit
+    signed near extension supports Extend's sections 5 mm before/after each landmark.
+    Optional seam alignment follows GH's far-to-near closed-curve loft convention.
     """
     data = debug if debug is not None else {}
     document = RhinoDoc.ActiveDoc
     tolerance = document.ModelAbsoluteTolerance if document is not None else 0.001
-    rays = []
-    data["extended_lines"] = rays
-    for point in (point_a, point_b, point_c):
-        rays.append(ext_ln_pts_cl(splint_center_point, point, 10.0).extend_line)
-    far_points = [ray.PointAtEnd for ray in rays]
-    near_points = [splint_center_point + (point - splint_center_point) * 0.1
-                   for point in far_points]
-    data.update(near_points=near_points, far_points=far_points)
-    near_circle = rg.Circle(*near_points)
-    far_circle = rg.Circle(*far_points)
-    if not near_circle.IsValid or not far_circle.IsValid:
+    if near_extension_mm is not None and (
+            not math.isfinite(near_extension_mm) or near_extension_mm >= far_extension_mm):
+        raise FeatureIdentificationError("near extension must be finite and precede the far section")
+
+    # Preserve A/B/C order while extending each ray through its lip landmark.
+    extended_rays = []
+    data["extended_lines"] = extended_rays
+    for lip_point in (point_a, point_b, point_c):
+        extended_rays.append(ext_ln_pts_cl(splint_center_point, lip_point, far_extension_mm).extend_line)
+    far_section_points = [ray.PointAtEnd for ray in extended_rays]
+
+    # Flex uses 10% of each extended ray; Extend supplies a signed offset from each landmark.
+    if near_extension_mm is None:
+        near_section_points = [splint_center_point + (point - splint_center_point) * 0.1
+                               for point in far_section_points]
+    else:
+        near_section_points = []
+        for lip_point in (point_a, point_b, point_c):
+            ray_direction = lip_point - splint_center_point
+            if not ray_direction.Unitize():
+                raise FeatureIdentificationError("cone landmark must differ from its center")
+            near_section_points.append(lip_point + ray_direction * near_extension_mm)
+    data.update(near_points=near_section_points, far_points=far_section_points)
+
+    near_section_circle = rg.Circle(*near_section_points)
+    far_section_circle = rg.Circle(*far_section_points)
+    if not near_section_circle.IsValid or not far_section_circle.IsValid:
         raise FeatureIdentificationError("cone_creator_cl requires noncollinear ray sections")
-    curves = [near_circle.ToNurbsCurve(), far_circle.ToNurbsCurve()]
-    data["section_circles"] = curves
-    lofts = rg.Brep.CreateFromLoft(curves, rg.Point3d.Unset, rg.Point3d.Unset,
-                                 rg.LoftType.Normal, False)
-    if lofts is None or len(lofts) != 1:
+
+    if align_seams:
+        # Match GH's far-to-near order. Analytic circles avoid seam-induced NURBS knot splits.
+        section_curves = [rg.ArcCurve(far_section_circle), rg.ArcCurve(near_section_circle)]
+        section_curves = prepare_closed_curves(
+            section_curves, direction_suggestion_curve=section_curves[0], tolerance=tolerance)
+    else:
+        section_curves = [near_section_circle.ToNurbsCurve(), far_section_circle.ToNurbsCurve()]
+    data["section_circles"] = section_curves
+
+    # Cap the loft and orient it outward for Boolean subtraction.
+    lofted_breps = rg.Brep.CreateFromLoft(
+        section_curves, rg.Point3d.Unset, rg.Point3d.Unset, loft_type, False)
+    if lofted_breps is None or len(lofted_breps) != 1:
         raise FeatureIdentificationError("cone_creator_cl expected one loft")
-    data["uncapped_loft"] = lofts[0]
-    solid = lofts[0].CapPlanarHoles(tolerance)
-    if solid is None or not solid.IsValid or not solid.IsSolid or not solid.IsManifold:
+    data["uncapped_loft"] = lofted_breps[0]
+    frustum_cutter = lofted_breps[0].CapPlanarHoles(tolerance)
+    if (frustum_cutter is None or not frustum_cutter.IsValid
+            or not frustum_cutter.IsSolid or not frustum_cutter.IsManifold):
         raise FeatureIdentificationError("cone_creator_cl did not produce a valid closed solid")
-    if solid.SolidOrientation == rg.BrepSolidOrientation.Inward:
-        solid.Flip()
-    volume = solid.GetVolume()
-    if not math.isfinite(volume) or volume <= 0:
+    if frustum_cutter.SolidOrientation == rg.BrepSolidOrientation.Inward:
+        frustum_cutter.Flip()
+    cutter_volume = frustum_cutter.GetVolume()
+    if not math.isfinite(cutter_volume) or cutter_volume <= 0:
         raise FeatureIdentificationError("cone_creator_cl produced a nonpositive volume")
-    data["brep"] = solid
-    return ConeCreatorCLResult(brep=solid)
+    data["brep"] = frustum_cutter
+    return ConeCreatorCLResult(brep=frustum_cutter)
 
 
 def brep_ref_point(
@@ -550,6 +653,60 @@ def rect2plane(rectangle):
     
     log("FeatureIdentification.rect2plane: Complete")
     return plane
+
+
+def barrel_trimmer_cl(trim_surfaces: list[rg.Brep], point_a: rg.Point3d,
+                      point_b: rg.Point3d, point_c: rg.Point3d, *, debug=None) -> rg.Brep:
+    """Build a lower-stage cutter by clipping and extruding an annular section."""
+    data = debug if debug is not None else {}
+    document = RhinoDoc.ActiveDoc
+    tolerance = document.ModelAbsoluteTolerance if document is not None else 0.001
+
+    construction_circle = rg.Circle(point_a, point_b, point_c)
+    if not construction_circle.IsValid or not trim_surfaces:
+        raise FeatureIdentificationError("Barrel trimming requires three noncollinear points and trim panels")
+    inner_curve = rg.ArcCurve(construction_circle)
+    outer_curve = rg.ArcCurve(rg.Circle(construction_circle.Plane, construction_circle.Radius + 10.0))
+    annuli = rg.Brep.CreatePlanarBreps([outer_curve, inner_curve], tolerance)
+    if (annuli is None or len(annuli) != 1 or annuli[0].Faces.Count != 1
+            or annuli[0].Faces[0].Loops.Count != 2):
+        raise FeatureIdentificationError("Barrel trimming requires a planar annulus with an inner loop")
+
+    # Enlarge copies about their own centroids so finite panel edges do not truncate the split.
+    scaled_trim_panels = []
+    for source_panel in trim_surfaces:
+        trim_panel = source_panel.DuplicateBrep()
+        panel_area_properties = rg.AreaMassProperties.Compute(trim_panel)
+        if panel_area_properties is None:
+            raise FeatureIdentificationError("Barrel trimming requires valid planar trim panels")
+        panel_center = panel_area_properties.Centroid
+        panel_area_properties.Dispose()
+        if not trim_panel.Transform(rg.Transform.Scale(panel_center, 5.0)):
+            raise FeatureIdentificationError("Could not enlarge barrel trim panel")
+        scaled_trim_panels.append(trim_panel)
+    data.update(barrel_circle=inner_curve, barrel_offset_circle=outer_curve,
+                barrel_annulus=annuli[0], barrel_trim_panels=scaled_trim_panels)
+
+    trimmed_section = trim_surface_with_direction(scaled_trim_panels, annuli[0], -rg.Vector3d.ZAxis)
+    if trimmed_section is None or not trimmed_section.IsValid or trimmed_section.Faces.Count != 1:
+        raise FeatureIdentificationError("Barrel trimming did not retain one valid planar face")
+    data["barrel_trimmed_section"] = trimmed_section
+
+    # Span the lip with a capped 20 mm extrusion, shifted 7 mm back along the circle normal.
+    extrusion_path = rg.LineCurve(
+        rg.Point3d.Origin, rg.Point3d.Origin - construction_circle.Normal * 20.0)
+    barrel_cutter = trimmed_section.Faces[0].CreateExtrusion(extrusion_path, True)
+    if barrel_cutter is None or not barrel_cutter.Translate(construction_circle.Normal * 7.0):
+        raise FeatureIdentificationError("Could not extrude and position barrel cutter")
+    if not barrel_cutter.IsValid or not barrel_cutter.IsSolid or not barrel_cutter.IsManifold:
+        raise FeatureIdentificationError("Barrel cutter must be a valid closed manifold solid")
+    if barrel_cutter.SolidOrientation == rg.BrepSolidOrientation.Inward:
+        barrel_cutter.Flip()
+    cutter_volume = barrel_cutter.GetVolume()
+    if not math.isfinite(cutter_volume) or cutter_volume <= 0.0:
+        raise FeatureIdentificationError("Barrel cutter must have positive finite volume")
+    data["barrel_cutter"] = barrel_cutter
+    return barrel_cutter
 
 
 def trim_surface_with_direction(trim_surfaces, input_surface, keep_direction):
