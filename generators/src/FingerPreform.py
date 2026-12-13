@@ -29,7 +29,7 @@ def build_finger_preform(axial_band_thickness_mm: float, root_circ: float,
                         *, midpoint_distances=None, debug=None) -> FingerPreformResult:
     """Subtract the full core from a thickened, PIP-centered trimmed shell.
 
-    Use full phalanx lengths and extrapolated joint circumferences in millimeters.
+    Use full phalanx lengths on each side of the splinted joint, in millimeters.
     Retain the queryable core model directly rather than its GH transport wrapper.
     """
     import FingerModel
@@ -39,11 +39,12 @@ def build_finger_preform(axial_band_thickness_mm: float, root_circ: float,
 
     data = debug if debug is not None else {}
     trim_distance_mm = (inter_phalanx_distance + extent_band_width) / 2.0
-    proximal_length = distal_length = inter_phalanx_distance
+    proximal_side_phalanx_length_mm = distal_side_phalanx_length_mm = inter_phalanx_distance
     proximal_trim = distal_trim = trim_distance_mm
     if midpoint_distances is not None:
         proximal_midpoint, distal_midpoint = midpoint_distances
-        proximal_length, distal_length = 2.0 * proximal_midpoint, 2.0 * distal_midpoint
+        proximal_side_phalanx_length_mm = 2.0 * proximal_midpoint
+        distal_side_phalanx_length_mm = 2.0 * distal_midpoint
         proximal_trim = proximal_midpoint + extent_band_width / 2.0
         distal_trim = distal_midpoint + extent_band_width / 2.0
     core_params = FingerModel.FingerParams(
@@ -52,7 +53,7 @@ def build_finger_preform(axial_band_thickness_mm: float, root_circ: float,
         proximal_mid_circ=root_circ, pip_circ=mid_circ,
         middle_mid_circ=tip_circ, dip_circ=max(2.0, 2.0 * tip_circ - mid_circ),
         metacarpal_len=20.0,
-        proximal_len=proximal_length, middle_len=distal_length,
+        proximal_len=proximal_side_phalanx_length_mm, middle_len=distal_side_phalanx_length_mm,
         pip_flex=flexion_degrees,
     )
     shell_params = replace(

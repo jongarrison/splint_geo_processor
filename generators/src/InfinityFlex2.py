@@ -39,7 +39,7 @@ from SplintFinishing import DirectionIndicatorResult, direction_indicator
 
 AXIAL_BAND_THICKNESS_MM = 2.0
 CENTRAL_BAND_STRAP_WIDTH_MM = 4.0
-EXTENT_BAND_STRAP_WIDTH_MM = 4.0
+EXTENT_BAND_STRAP_WIDTH_MM = 7.0
 MID_JOINT_RISE_FACTOR = 1.0
 
 # Rhino keeps Python alive between runs; this distinguishes a reload from stale bytecode.
@@ -340,9 +340,8 @@ def id_embossing_gun(
     center = properties.Centroid
     properties.Dispose()
     data["id_bbox_slice_centroid"] = center
-    slice_center = Point3d(center.X, origin.Y, origin.Z)
     section_surface = surface.DuplicateBrep()
-    if not section_surface.Translate(slice_center - center):
+    if not section_surface.Translate(origin - center):
         raise RuntimeError("InfinityFlex2: could not position ID section slice.")
     data["id_section_slice"] = section_surface
     success, curves, _points = Intersection.BrepBrep(
@@ -351,7 +350,7 @@ def id_embossing_gun(
     data["id_section_curves"] = sections
     if not success or not sections or not all(curve.IsValid for curve in sections):
         raise RuntimeError("InfinityFlex2: no valid ID section curves.")
-    north_star = Point3d(center.X, north_star_nudge_mm, north_star_nudge_mm)
+    north_star = Point3d(origin.X, north_star_nudge_mm, north_star_nudge_mm)
     data["id_north_star"] = north_star
     candidates = []
     data["id_section_closest_points"] = candidates
