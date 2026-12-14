@@ -26,7 +26,8 @@ class FingerPreformResult(NamedTuple):
 def build_finger_preform(axial_band_thickness_mm: float, root_circ: float,
                         mid_circ: float, tip_circ: float, flexion_degrees: float,
                         inter_phalanx_distance: float, extent_band_width: float,
-                        *, midpoint_distances=None, debug=None) -> FingerPreformResult:
+                        *, midpoint_distances=None, band_middle_distances=None, extent_band_widths=None,
+                        debug=None) -> FingerPreformResult:
     """Subtract the full core from a thickened, PIP-centered trimmed shell.
 
     Use full phalanx lengths on each side of the splinted joint, in millimeters.
@@ -41,12 +42,20 @@ def build_finger_preform(axial_band_thickness_mm: float, root_circ: float,
     trim_distance_mm = (inter_phalanx_distance + extent_band_width) / 2.0
     proximal_side_phalanx_length_mm = distal_side_phalanx_length_mm = inter_phalanx_distance
     proximal_trim = distal_trim = trim_distance_mm
+    root_width, tip_width = extent_band_widths or (extent_band_width, extent_band_width)
+    if extent_band_widths is not None:
+        proximal_trim = (inter_phalanx_distance + root_width) / 2.0
+        distal_trim = (inter_phalanx_distance + tip_width) / 2.0
     if midpoint_distances is not None:
         proximal_midpoint, distal_midpoint = midpoint_distances
         proximal_side_phalanx_length_mm = 2.0 * proximal_midpoint
         distal_side_phalanx_length_mm = 2.0 * distal_midpoint
-        proximal_trim = proximal_midpoint + extent_band_width / 2.0
-        distal_trim = distal_midpoint + extent_band_width / 2.0
+        proximal_trim = proximal_midpoint + root_width / 2.0
+        distal_trim = distal_midpoint + tip_width / 2.0
+    if band_middle_distances is not None:
+        root_middle, tip_middle = band_middle_distances
+        proximal_trim = root_middle + root_width / 2.0
+        distal_trim = tip_middle + tip_width / 2.0
     core_params = FingerModel.FingerParams(
         start_at="proximal", end_at="middle",
         mcp_circ=max(2.0, 2.0 * root_circ - mid_circ),

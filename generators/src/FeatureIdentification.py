@@ -655,47 +655,37 @@ def rect2plane(rectangle):
     return plane
 
 
-def barrel_trimmer_cl(trim_surfaces: list[rg.Brep], point_a: rg.Point3d,
+def barrel_trimmer_cl(point_a: rg.Point3d,
                       point_b: rg.Point3d, point_c: rg.Point3d, *, debug=None) -> rg.Brep:
-    """Build a lower-stage cutter by clipping and extruding an annular section."""
+    """Extrude an annular sector from A to C through B."""
     data = debug if debug is not None else {}
     document = RhinoDoc.ActiveDoc
     tolerance = document.ModelAbsoluteTolerance if document is not None else 0.001
 
     construction_circle = rg.Circle(point_a, point_b, point_c)
-    if not construction_circle.IsValid or not trim_surfaces:
-        raise FeatureIdentificationError("Barrel trimming requires three noncollinear points and trim panels")
-    inner_curve = rg.ArcCurve(construction_circle)
-    outer_curve = rg.ArcCurve(rg.Circle(construction_circle.Plane, construction_circle.Radius + 10.0))
-    annuli = rg.Brep.CreatePlanarBreps([outer_curve, inner_curve], tolerance)
-    if (annuli is None or len(annuli) != 1 or annuli[0].Faces.Count != 1
-            or annuli[0].Faces[0].Loops.Count != 2):
-        raise FeatureIdentificationError("Barrel trimming requires a planar annulus with an inner loop")
-
-    # Enlarge copies about their own centroids so finite panel edges do not truncate the split.
-    scaled_trim_panels = []
-    for source_panel in trim_surfaces:
-        trim_panel = source_panel.DuplicateBrep()
-        panel_area_properties = rg.AreaMassProperties.Compute(trim_panel)
-        if panel_area_properties is None:
-            raise FeatureIdentificationError("Barrel trimming requires valid planar trim panels")
-        panel_center = panel_area_properties.Centroid
-        panel_area_properties.Dispose()
-        if not trim_panel.Transform(rg.Transform.Scale(panel_center, 5.0)):
-            raise FeatureIdentificationError("Could not enlarge barrel trim panel")
-        scaled_trim_panels.append(trim_panel)
-    data.update(barrel_circle=inner_curve, barrel_offset_circle=outer_curve,
-                barrel_annulus=annuli[0], barrel_trim_panels=scaled_trim_panels)
-
-    trimmed_section = trim_surface_with_direction(scaled_trim_panels, annuli[0], -rg.Vector3d.ZAxis)
-    if trimmed_section is None or not trimmed_section.IsValid or trimmed_section.Faces.Count != 1:
-        raise FeatureIdentificationError("Barrel trimming did not retain one valid planar face")
-    data["barrel_trimmed_section"] = trimmed_section
+    inner_arc = rg.Arc(point_a, point_b, point_c)
+    if not construction_circle.IsValid or not inner_arc.IsValid:
+        raise FeatureIdentificationError("Barrel trimming requires three noncollinear points")
+    inner_curve = rg.ArcCurve(inner_arc)
+    outer_curve = rg.ArcCurve(inner_arc)
+    scale = 1.0 + 10.0 / construction_circle.Radius
+    if not outer_curve.Transform(rg.Transform.Scale(construction_circle.Center, scale)):
+        raise FeatureIdentificationError("Could not offset barrel arc")
+    edges = [inner_curve, rg.LineCurve(inner_curve.PointAtEnd, outer_curve.PointAtEnd),
+             outer_curve, rg.LineCurve(outer_curve.PointAtStart, inner_curve.PointAtStart)]
+    boundaries = rg.Curve.JoinCurves(edges, tolerance)
+    if boundaries is None or len(boundaries) != 1 or not boundaries[0].IsClosed:
+        raise FeatureIdentificationError("Barrel sector boundary did not close")
+    sectors = rg.Brep.CreatePlanarBreps(boundaries[0], tolerance)
+    if sectors is None or len(sectors) != 1 or not sectors[0].IsValid or sectors[0].Faces.Count != 1:
+        raise FeatureIdentificationError("Barrel sector must form one valid planar face")
+    section = sectors[0]
+    data.update(barrel_inner_arc=inner_curve, barrel_outer_arc=outer_curve, barrel_sector=section)
 
     # Span the lip with a capped 20 mm extrusion, shifted 7 mm back along the circle normal.
     extrusion_path = rg.LineCurve(
         rg.Point3d.Origin, rg.Point3d.Origin - construction_circle.Normal * 20.0)
-    barrel_cutter = trimmed_section.Faces[0].CreateExtrusion(extrusion_path, True)
+    barrel_cutter = section.Faces[0].CreateExtrusion(extrusion_path, True)
     if barrel_cutter is None or not barrel_cutter.Translate(construction_circle.Normal * 7.0):
         raise FeatureIdentificationError("Could not extrude and position barrel cutter")
     if not barrel_cutter.IsValid or not barrel_cutter.IsSolid or not barrel_cutter.IsManifold:

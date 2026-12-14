@@ -4,7 +4,7 @@ import json
 import math
 import os as _os
 from importlib import reload
-from typing import Callable, NamedTuple, TypeVar, cast
+from typing import Callable, NamedTuple, TypeVar, Union, cast
 
 from Rhino import RhinoDoc
 from Rhino.Geometry import (
@@ -478,7 +478,7 @@ def top_bands_creation(
     outer_shell_brep: Brep,
     proximal_north_star: Point3d,
     north_star_nudge: Vector3d,
-    top_band_width_mm: float,
+    top_band_width_mm: Union[float, tuple[float, float]],
     distal_north_star: Point3d,
     *,
     proximal_phalanx_axis: LineCurve,
@@ -493,8 +493,10 @@ def top_bands_creation(
     import FeatureIdentification
     reload(FeatureIdentification)
 
-    if not math.isfinite(top_band_width_mm) or top_band_width_mm <= 0.0:
-        raise ValueError("top_band_width_mm must be positive and finite.")
+    widths = top_band_width_mm if isinstance(top_band_width_mm, tuple) else (top_band_width_mm,) * 2
+    proximal_width, distal_width = widths
+    if any(not math.isfinite(width) or width <= 0.0 for width in widths):
+        raise ValueError("Top band widths must be positive and finite.")
     data = debug if debug is not None else {}
     proximal_reference = FeatureIdentification.brep_ref_point(
         nudge_amount=north_star_nudge,
@@ -511,24 +513,23 @@ def top_bands_creation(
     data["distal_top_band_reference_point"] = distal_reference.result_point
     data["distal_top_band_reference_distance"] = distal_reference.distance
 
-    def aligned_guide(end, reference, axis, inward_sign):
+    def aligned_guide(end, reference, axis, inward_sign, width):
         axis_direction = (axis.PointAtEnd - axis.PointAtStart) * inward_sign
         if not axis_direction.IsValid or not axis_direction.Unitize():
             raise ValueError("InfinityFlex2: invalid {0} phalanx direction.".format(end))
         world_direction = Vector3d.XAxis * inward_sign
-        guide = LineCurve(reference, reference + axis_direction * top_band_width_mm)
+        guide = LineCurve(reference, reference + axis_direction * width)
         data[end + "_top_band_world_x_guide_line"] = LineCurve(
-            reference, reference + world_direction * top_band_width_mm)
+            reference, reference + world_direction * width)
         data[end + "_top_band_guide_line"] = guide
         log("InfinityFlex2: {0} top guide tilt={1:+.3f} deg in XZ; "
             "phalanx-axis span {2:.3f} -> {3:.3f} mm before clearance sweep.".format(
                 end, math.degrees(math.atan2(axis_direction.Z * inward_sign, axis_direction.X * inward_sign)),
-                abs(Vector3d.Multiply(world_direction, axis_direction)) * top_band_width_mm,
-                top_band_width_mm))
+                abs(Vector3d.Multiply(world_direction, axis_direction)) * width, width))
         return guide
 
-    proximal_guide = aligned_guide("proximal", proximal_reference.result_point, proximal_phalanx_axis, 1.0)
-    distal_guide = aligned_guide("distal", distal_reference.result_point, distal_phalanx_axis, -1.0)
+    proximal_guide = aligned_guide("proximal", proximal_reference.result_point, proximal_phalanx_axis, 1.0, proximal_width)
+    distal_guide = aligned_guide("distal", distal_reference.result_point, distal_phalanx_axis, -1.0, distal_width)
     rotation_plane = Plane(Point3d.Origin, Vector3d.XAxis, Vector3d.ZAxis)
     rotation_check_angles = [90.0 * step / 10 for step in range(11)]
     proximal_top_band = FeatureIdentification.find_non_intersecting_curve_rotation(
@@ -658,7 +659,8 @@ def bottom_center_band_creation(
 def finger_preform_solid(axial_band_thickness_mm: float, root_circ: float,
                          mid_circ: float, tip_circ: float, flexion_degrees: float,
                          inter_phalanx_distance: float, extent_band_width: float,
-                         *, midpoint_distances=None, debug=None) -> FingerPreformSolidResult:
+                         *, midpoint_distances=None, band_middle_distances=None, extent_band_widths=None,
+                         debug=None) -> FingerPreformSolidResult:
     """Subtract the untrimmed finger core from a thickened, PIP-centered trimmed shell.
 
     Proximal and distal inputs are shaft circumferences, so extrapolate the neighboring joint
@@ -669,7 +671,8 @@ def finger_preform_solid(axial_band_thickness_mm: float, root_circ: float,
     reload(FingerPreform)
     preform = FingerPreform.build_finger_preform(
         axial_band_thickness_mm, root_circ, mid_circ, tip_circ, flexion_degrees,
-        inter_phalanx_distance, extent_band_width, midpoint_distances=midpoint_distances, debug=debug,
+        inter_phalanx_distance, extent_band_width, midpoint_distances=midpoint_distances,
+        band_middle_distances=band_middle_distances, extent_band_widths=extent_band_widths, debug=debug,
     )
     return FingerPreformSolidResult(
         inner_shell_brep=preform.inner_shell_brep,
@@ -734,6 +737,25 @@ class InfinityFlex2Generator(SplintGenerator):
             midpoint_distances = (tuple(value / 2 for value in measurements)
                                   if split_keys == length_keys else measurements)
 
+        span = sum(midpoint_distances) if midpoint_distances is not None else raw_data["inter_phalanx_distance_mm"]
+
+        def read_adjustment(key, default, minimum, maximum=math.inf):
+            value = raw_data.get(key, default)
+            if type(value) not in (int, float) or not math.isfinite(value) or not minimum <= value <= maximum:
+                raise ValueError(f"Invalid adjustment for {key}.")
+            return value
+
+        wall_thickness = AXIAL_BAND_THICKNESS_MM + read_adjustment("wall_thickness_augmentation_mm", 0, -0.25, 1)
+        extent_band_widths = tuple(
+            EXTENT_BAND_STRAP_WIDTH_MM + read_adjustment(f"{side}_band_width_augmentation_mm", 0, -2, 3)
+            for side in ("proximal", "distal")
+        )
+        band_middle_distances = tuple(
+            read_adjustment(key, default, 0.01) if key in raw_data else default
+            for key, default in zip(("joint_to_root_band_middle_mm", "joint_to_tip_band_middle_mm"),
+                                    midpoint_distances or (span / 2.0, span / 2.0))
+        )
+
         log(json.dumps({
             "algorithm": self.GEO_ALGORITHM_NAME,
             "object_id": object_id,
@@ -744,15 +766,16 @@ class InfinityFlex2Generator(SplintGenerator):
         tracker.log_phase(0.0, "inputs", raw_data=raw_data, object_id=object_id)
         preform = _run_phase(
             tracker, 1.0, "finger preform solid", finger_preform_solid, debug,
-            axial_band_thickness_mm=AXIAL_BAND_THICKNESS_MM,
+            axial_band_thickness_mm=wall_thickness,
             root_circ=raw_data["root_circumference_mm"],
             mid_circ=raw_data["mid_circumference_mm"],
             tip_circ=raw_data["tip_circumference_mm"],
             flexion_degrees=raw_data["flexion_degrees"],
-            inter_phalanx_distance=(sum(midpoint_distances) if midpoint_distances is not None
-                                     else raw_data["inter_phalanx_distance_mm"]),
+            inter_phalanx_distance=span,
             midpoint_distances=midpoint_distances,
             extent_band_width=EXTENT_BAND_STRAP_WIDTH_MM,
+            band_middle_distances=band_middle_distances,
+            extent_band_widths=extent_band_widths,
         )
         centerline_geometry = _run_phase(
             tracker, 2.0, "central finger line geometry", central_finger_line_geometry, debug,
@@ -785,7 +808,7 @@ class InfinityFlex2Generator(SplintGenerator):
             outer_shell_brep=orientation.outer_shell_brep,
             proximal_north_star=Point3d(-200.0, 0.0, 100.0),
             north_star_nudge=Vector3d(0.0, 0.0, 3.0),
-            top_band_width_mm=EXTENT_BAND_STRAP_WIDTH_MM,
+            top_band_width_mm=extent_band_widths,
             distal_north_star=Point3d(300.0, 0.0, 100.0),
             proximal_phalanx_axis=orientation.first_segment_line,
             distal_phalanx_axis=orientation.second_segment_line,
@@ -826,7 +849,7 @@ class InfinityFlex2Generator(SplintGenerator):
             splint_body=body.splint_body,
             placement_brep=orientation.outer_shell_brep,
             tip_top_band=indicator_trace,
-            wall_thickness_mm=AXIAL_BAND_THICKNESS_MM,
+            wall_thickness_mm=wall_thickness,
             north_star_nudge_mm=5.0,
             nub_position_parameter=0.5,
             nub_sinking_factor=-0.4,
@@ -845,7 +868,7 @@ class InfinityFlex2Generator(SplintGenerator):
             tracker, 12.0, "ID embossing gun", id_embossing_gun, debug,
             finished_splint_brep=comfort.comfort_trimmed_splint_brep,
             object_id=object_id,
-            wall_thickness_mm=AXIAL_BAND_THICKNESS_MM,
+            wall_thickness_mm=wall_thickness,
             projection_centroid=orientation.joint_centroid,
             mid_r=preform.mid_r,
             projection_origin_z_factor=0.3,

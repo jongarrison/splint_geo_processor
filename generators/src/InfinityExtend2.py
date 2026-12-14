@@ -28,7 +28,7 @@ import SplintFinishing
 reload(SplintFinishing)
 from SplintFinishing import sample_lip_landmarks
 
-AXIAL_BAND_THICKNESS_MM = 2.0
+AXIAL_BAND_THICKNESS_MM = 2.5
 CENTRAL_BAND_STRAP_WIDTH_MM = 8.5
 EXTENT_BAND_STRAP_WIDTH_MM = 6.0
 MID_JOINT_RISE_FACTOR = -1.0
@@ -39,10 +39,8 @@ INDICATOR_DISTAL_BAND_FRACTION = 0.5
 UPPER_LIP_LATERAL_OFFSET_DEGREES = 74.0
 UPPER_LIP_MIDPOINT_FRACTION = 0.6
 
-LOWER_LIP_LATERAL_PLANE_ANGLE_DEGREES = 74.0
 LOWER_LIP_LATERAL_OFFSET_DEGREES = 74.0
-LOWER_LIP_SLICE_OFFSET_RADIUS_FACTOR = 1.29
-LOWER_LIP_MIDPOINT_FRACTION = 0.6
+LOWER_LIP_MIDPOINT_FRACTION = 0.4
 ID_TEXT_SIZE_MM = 2.7
 ID_DEPTH_WALL_FRACTION = 0.5
 ID_LATERAL_ARC_FRACTION = 0.6
@@ -109,7 +107,8 @@ def _id_bore_arc(splint_brep: Brep, inner_shell: Brep, joint_centroid: Point3d,
 
 
 def id_embossing_gun(splint_brep: Brep, object_id: str, joint_centroid: Point3d,
-                     inner_shell: Brep, *, debug=None, stop_after=None) -> Brep:
+                     inner_shell: Brep, *, wall_thickness_mm=AXIAL_BAND_THICKNESS_MM,
+                     debug=None, stop_after=None) -> Brep:
     """Recess the ID on the bore side of the central band before print orientation."""
     import TextGun
 
@@ -145,7 +144,7 @@ def id_embossing_gun(splint_brep: Brep, object_id: str, joint_centroid: Point3d,
         math.degrees(angle), lateral_arc.GetLength(), ID_LATERAL_ARC_FRACTION))
     embossed, letters, projected, text_plane = TextGun.emboss_text(
         target_brep=splint_brep.DuplicateBrep(), text_content=object_id,
-        wall_thickness_mm=AXIAL_BAND_THICKNESS_MM, text_size=ID_TEXT_SIZE_MM,
+        wall_thickness_mm=wall_thickness_mm, text_size=ID_TEXT_SIZE_MM,
         text_up_vector=up, text_projection_vector=projection,
         extrusion_depth_factor=ID_DEPTH_WALL_FRACTION, projection_origin=origin,
         emboss_inside=True, align_to_surface_normal=True)
@@ -250,11 +249,13 @@ def flexion_angles(raw_data: dict) -> list[float]:
 def finger_preform_solid(axial_band_thickness_mm: float, root_circ: float,
                          mid_circ: float, tip_circ: float, flexion_degrees: float,
                          inter_phalanx_distance: float, extent_band_width: float,
-                         *, midpoint_distances=None, debug=None) -> FingerPreformResult:
+                         *, midpoint_distances=None, band_middle_distances=None, extent_band_widths=None,
+                         debug=None) -> FingerPreformResult:
     """Build one flexion preform, retaining the core model needed by Extend's later stages."""
     return FingerPreform.build_finger_preform(
         axial_band_thickness_mm, root_circ, mid_circ, tip_circ, flexion_degrees,
-        inter_phalanx_distance, extent_band_width, midpoint_distances=midpoint_distances, debug=debug,
+        inter_phalanx_distance, extent_band_width, midpoint_distances=midpoint_distances,
+        band_middle_distances=band_middle_distances, extent_band_widths=extent_band_widths, debug=debug,
     )
 
 
@@ -307,53 +308,64 @@ def center_band_creation(outer_shell_brep: Brep, joint_centroid: Point3d,
     launch_line = LineCurve(anchor - half_width + launch_offset, anchor + half_width + launch_offset)
     data.update(center_band_anchor=anchor, center_band_launch_line=launch_line)
     result = FeatureIdentification.nudge_line_to_brep(
-        launch_line, outer_shell_brep, 5, -Vector3d.ZAxis, Vector3d(0.0, 0.0, 3.0))
+        launch_line, outer_shell_brep, 5, -Vector3d.ZAxis, Vector3d(0.0, 0.0, 1.0))
     if not isinstance(result, LineCurve) or not result.IsValid:
         raise RuntimeError("InfinityExtend2: ray positioning did not produce a valid center-band line.")
     data["center_band"] = result
     return result
 
 
-def extent_bands_creation(outer_shell_brep: Brep, band_width_mm: float,
-                          *, debug=None) -> tuple[LineCurve, LineCurve]:
-    """Place lower-side root/tip guides and retain the first clear rotation in each ordered sweep."""
-    import FeatureIdentification
-    reload(FeatureIdentification)
-
-    if not math.isfinite(band_width_mm) or band_width_mm <= 0.0:
+def extent_bands_creation(outer_shell_brep: Brep, band_width_mm: float, first_segment_line: LineCurve,
+                          second_segment_line: LineCurve, *, extent_band_widths=None,
+                          debug=None) -> tuple[LineCurve, LineCurve]:
+    """Anchor both fixed-angle guides on the volar rims of the shell."""
+    root_width, tip_width = extent_band_widths or (band_width_mm, band_width_mm)
+    if any(not math.isfinite(width) or width <= 0.0 for width in (root_width, tip_width)):
         raise ValueError("Extent band width must be positive and finite.")
     data = debug if debug is not None else {}
-    rotation_plane = Plane(Point3d.Origin, Vector3d.XAxis, Vector3d.ZAxis)
-    bands = []
-    for name, north_star, direction in (
-        ("root", Point3d(-200.0, 0.0, -100.0), 1.0),
-        ("tip", Point3d(300.0, 0.0, -100.0), -1.0),
-    ):
-        reference = FeatureIdentification.brep_ref_point(
-            Vector3d(0.0, 0.0, -1.0), north_star, outer_shell_brep).result_point
-        guide = LineCurve(reference, reference + Vector3d.XAxis * (direction * band_width_mm))
-        angles = [-90.0 * direction * index / 10.0 for index in range(11)]
+    document = RhinoDoc.ActiveDoc
+    tolerance = document.ModelAbsoluteTolerance if document is not None else 0.001
+    reach = outer_shell_brep.GetBoundingBox(True).Diagonal.Length
+
+    def place_band(name, segment, axis_end, signed_width):
+        axis = segment.PointAtEnd - segment.PointAtStart
+        if not axis.Unitize():
+            raise ValueError(f"InfinityExtend2: invalid axis for {name} band.")
+        volar = -Vector3d.ZAxis
+        volar -= axis * Vector3d.Multiply(volar, axis)
+        if not volar.Unitize():
+            raise ValueError(f"InfinityExtend2: cannot project volar direction for {name} band.")
+        radial = LineCurve(axis_end, axis_end + volar * reach)
+        success, overlaps, points = Intersection.CurveBrep(radial, outer_shell_brep, tolerance)
+        hits = list(points) if points is not None else []
+        for overlap in overlaps if overlaps is not None else ():
+            hits.extend((overlap.PointAtStart, overlap.PointAtEnd))
+        if not success or not hits:
+            raise RuntimeError(f"InfinityExtend2: {name} volar ray did not hit the outer shell.")
+        reference = max(hits, key=lambda point: point.DistanceTo(axis_end))
+        band = LineCurve(reference, reference + Vector3d.XAxis * signed_width)
         data[name + "_band_reference"] = reference
-        data[name + "_band_initial_guide"] = guide
-        candidate = FeatureIdentification.find_non_intersecting_curve_rotation(
-            outer_shell_brep, guide, reference, rotation_plane, angles)
-        band = cast(LineCurve, candidate)
-        if not isinstance(band, LineCurve) or not band.IsValid:
-            raise RuntimeError("InfinityExtend2: no tested rotation clears the {0} band.".format(name))
-        data[name + "_band"] = band
-        bands.append(band)
-    return bands[0], bands[1]
+        data[name + "_band_volar_radius"] = LineCurve(axis_end, reference)
+        return band
+
+    return (place_band("root", first_segment_line, first_segment_line.PointAtStart, root_width),
+            place_band("tip", second_segment_line, second_segment_line.PointAtEnd, -tip_width))
 
 
-def band_guides(oriented: PreformOrientationAdjustmentResult, *, debug=None,
+def band_guides(oriented: PreformOrientationAdjustmentResult, *, extent_band_widths=None, debug=None,
                 stop_after=None) -> BandGuidesResult:
     """Construct three guides for one aligned preform without modifying its geometry."""
     tracker = PhaseTracker(debug=debug, stop_after=stop_after, log_fn=log)
     center = center_band_creation(
         oriented.outer_shell_brep, oriented.joint_centroid, CENTRAL_BAND_STRAP_WIDTH_MM, debug=debug)
     tracker.log_phase(5, "Center band creation", center_band=center)
-    root, tip = extent_bands_creation(oriented.outer_shell_brep, EXTENT_BAND_STRAP_WIDTH_MM, debug=debug)
-    tracker.log_phase(6, "Extent bands creation", root_band=root, tip_band=tip)
+    band_debug = debug if debug is not None else {}
+    root, tip = extent_bands_creation(
+        oriented.outer_shell_brep, EXTENT_BAND_STRAP_WIDTH_MM, oriented.first_segment_line,
+        oriented.second_segment_line, extent_band_widths=extent_band_widths, debug=band_debug)
+    tracker.log_phase(6, "Extent bands creation", root_band=root, tip_band=tip,
+                      root_band_volar_radius=band_debug["root_band_volar_radius"],
+                      tip_band_volar_radius=band_debug["tip_band_volar_radius"])
     return BandGuidesResult(center, root, tip)
 
 
@@ -384,7 +396,7 @@ def basic_body(oriented: PreformOrientationAdjustmentResult, bands: BandGuidesRe
 
 def direction_indicator(splint_body: Brep, tip_band: LineCurve, outer_shell_brep: Brep,
                         *, phase9_body: Brep, side_cutter_volume: Brep, distal_cut_line: LineCurve,
-                        debug=None) -> SplintFinishing.DirectionIndicatorResult:
+                        wall_thickness_mm=AXIAL_BAND_THICKNESS_MM, debug=None) -> SplintFinishing.DirectionIndicatorResult:
     """Place on the untrimmed distal outer skin; subtract the sphere after lip trimming."""
     if not 0.0 < INDICATOR_DISTAL_BAND_FRACTION < 1.0:
         raise ValueError("Indicator band fraction must be strictly between zero and one.")
@@ -393,25 +405,11 @@ def direction_indicator(splint_body: Brep, tip_band: LineCurve, outer_shell_brep
         tip_band, outer_shell_brep, side_cutter_volume, distal_cut_line, debug=data)
     return SplintFinishing.direction_indicator(
         splint_body=splint_body, tip_top_band=band_section,
-        wall_thickness_mm=AXIAL_BAND_THICKNESS_MM,
+        wall_thickness_mm=wall_thickness_mm,
         north_star_nudge_mm=5.0, nub_position_parameter=INDICATOR_DISTAL_BAND_FRACTION,
         nub_sinking_factor=0.1, ball_r_to_wall_ratio=0.68,
         recessed=True, placement_brep=outer_shell_brep, anchor_reference_brep=phase9_body, debug=data,
     )
-
-
-def _lip_trim_panel(splint_brep: Brep, angle_degrees: float, offset_mm: float) -> Brep:
-    import FeatureIdentification
-
-    rotation = Transform.Rotation(math.radians(angle_degrees), Vector3d.XAxis, Point3d.Origin)
-    plane = Plane(Plane.WorldXY)
-    plane.Transform(rotation)
-    view_direction = Vector3d(Vector3d.YAxis)
-    view_direction.Transform(rotation)
-    panel = cast(Brep, FeatureIdentification.box_center_slice(splint_brep, plane, view_direction))
-    if not panel.Translate(plane.ZAxis * offset_mm):
-        raise RuntimeError("Could not position the lateral comfort slice.")
-    return panel
 
 
 def upper_comfort_trimming(splint_brep: Brep, *, profile: BandCutter.SideCutterProfileResult,
@@ -463,7 +461,7 @@ def upper_comfort_trimming(splint_brep: Brep, *, profile: BandCutter.SideCutterP
     return result
 
 
-def lower_comfort_trimming(splint_brep: Brep, mid_r: float, *, profile: BandCutter.SideCutterProfileResult,
+def lower_comfort_trimming(splint_brep: Brep, *, profile: BandCutter.SideCutterProfileResult,
                            oriented: PreformOrientationAdjustmentResult, debug=None,
                            stop_after=None) -> LowerComfortResult:
     """Build lower barrels from the original shell sections and subtract them after upper trimming."""
@@ -472,18 +470,11 @@ def lower_comfort_trimming(splint_brep: Brep, mid_r: float, *, profile: BandCutt
     data = debug if debug is not None else {}
     if not splint_brep.IsValid or not splint_brep.IsSolid or not splint_brep.IsManifold:
         raise ValueError("Comfort trimming requires a closed manifold body.")
-    if not math.isfinite(mid_r) or mid_r <= 0.0:
-        raise ValueError("Comfort trimming requires a positive finite mid radius.")
-    lateral_trim_panels = [
-        _lip_trim_panel(splint_brep, angle_degrees, -mid_r * LOWER_LIP_SLICE_OFFSET_RADIUS_FACTOR)
-        for angle_degrees in (-LOWER_LIP_LATERAL_PLANE_ANGLE_DEGREES, LOWER_LIP_LATERAL_PLANE_ANGLE_DEGREES)
-    ]
-
     # Reverse the root circle's lateral-point order so its barrel extrudes opposite the tip barrel.
     named_cutters = []
     lip_landmarks = {}
     shell_sections = {}
-    barrel_circles = {}
+    barrel_sectors = {}
     for lip_name, cut_line in (("tip", profile.distal_cut_line), ("root", profile.proximal_cut_line)):
         cut_plane = Plane(cut_line.PointAtStart, cut_line.PointAtEnd - cut_line.PointAtStart, Vector3d.YAxis)
         construction = {}
@@ -500,14 +491,13 @@ def lower_comfort_trimming(splint_brep: Brep, mid_r: float, *, profile: BandCutt
         barrel_debug = {}
         data[lip_name + "_lower_barrel_construction"] = barrel_debug
         barrel_cutter = FeatureIdentification.barrel_trimmer_cl(
-            trim_surfaces=lateral_trim_panels,
             point_a=lip_landmarks[lip_name + "_" + first_side],
             point_b=lip_landmarks[lip_name + "_mid"],
             point_c=lip_landmarks[lip_name + "_" + last_side],
             debug=barrel_debug,
         )
         data[lip_name + "_lower_comfort_cutter"] = barrel_cutter
-        barrel_circles[lip_name] = barrel_debug["barrel_circle"]
+        barrel_sectors[lip_name] = barrel_debug["barrel_sector"]
         named_cutters.append((lip_name + "_lower", barrel_cutter))
 
     trimmed_splint = SplintFinishing.subtract_comfort_cutters(splint_brep, named_cutters, debug=data)
@@ -518,9 +508,23 @@ def lower_comfort_trimming(splint_brep: Brep, mid_r: float, *, profile: BandCutt
         tip_lower_comfort_cutter=named_cutters[0][1], root_lower_comfort_cutter=named_cutters[1][1],
         lower_lip_landmarks=lip_landmarks,
         lower_lip_shell_sections=shell_sections,
-        lower_barrel_circles=barrel_circles,
-        lower_y_min_slice=lateral_trim_panels[0], lower_y_max_slice=lateral_trim_panels[1])
+        lower_barrel_sectors=barrel_sectors)
     return result
+
+
+def adjusted_dimensions(raw_data: dict) -> tuple[float, tuple[float, float]]:
+    def augmentation(key, minimum, maximum):
+        value = raw_data.get(key, 0.0)
+        if type(value) not in (int, float) or not minimum <= value <= maximum:
+            raise ValueError(f"{key} must be between {minimum} and {maximum} mm.")
+        return value
+
+    wall = AXIAL_BAND_THICKNESS_MM + augmentation("wall_thickness_augmentation_mm", -0.25, 1.0)
+    widths = tuple(
+        EXTENT_BAND_STRAP_WIDTH_MM + augmentation(f"{side}_band_width_augmentation_mm", -2.0, 3.0)
+        for side in ("proximal", "distal")
+    )
+    return wall, (widths[0], widths[1])
 
 
 def generate_preforms(raw_data: dict, object_id: str, *, debug=None,
@@ -547,6 +551,21 @@ def generate_preforms(raw_data: dict, object_id: str, *, debug=None,
         dimensions[key] = value
     midpoint_distances = tuple(dimensions[key] / 2.0 for key in length_keys) if split_keys else None
     span = sum(midpoint_distances) if midpoint_distances is not None else dimensions[span_key]
+    band_keys = ("joint_to_root_band_middle_mm", "joint_to_tip_band_middle_mm")
+    band_middle_distances = None
+    if any(key in raw_data for key in band_keys):
+        defaults = midpoint_distances or (span / 2.0, span / 2.0)
+        values = []
+        for key, default in zip(band_keys, defaults):
+            if key not in raw_data:
+                values.append(default)
+                continue
+            value = raw_data[key]
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0.01:
+                raise ValueError(f"{key} must be a finite distance of at least 0.01 mm.")
+            values.append(value)
+        band_middle_distances = tuple(values)
+    wall_thickness, extent_band_widths = adjusted_dimensions(raw_data)
     tracker = PhaseTracker(debug=debug, stop_after=stop_after)
     tracker.log_phase(0, "Inputs", raw_data=dict(raw_data), object_id=object_id,
                       flexion_degrees=angles)
@@ -557,11 +576,12 @@ def generate_preforms(raw_data: dict, object_id: str, *, debug=None,
             phase_debug = {}
             per_angle_debug.append(phase_debug)
             preform = finger_preform_solid(
-                AXIAL_BAND_THICKNESS_MM,
+                wall_thickness,
                 dimensions["root_circumference_mm"], dimensions["mid_circumference_mm"],
                 dimensions["tip_circumference_mm"], angle,
                 span, EXTENT_BAND_STRAP_WIDTH_MM,
-                midpoint_distances=midpoint_distances, debug=phase_debug,
+                midpoint_distances=midpoint_distances, band_middle_distances=band_middle_distances,
+                extent_band_widths=extent_band_widths, debug=phase_debug,
             )
             results.append(FlexionPreformResult(angle, preform))
     finally:
@@ -599,6 +619,7 @@ class InfinityExtend2Generator(SplintGenerator):
                     target.update(stage_debug)
 
         preforms = generate_preforms(raw_data, object_id, debug=debug, stop_after=stop_after)
+        wall_thickness, extent_band_widths = adjusted_dimensions(raw_data)
         members = []
         member_debug = []
         if debug is not None:
@@ -610,22 +631,24 @@ class InfinityExtend2Generator(SplintGenerator):
                 member_debug.append(stages)
             preform = result.preform
             oriented = run_stage(construction_guides, stages, preform)
-            bands = run_stage(band_guides, stages, oriented)
+            bands = run_stage(band_guides, stages, oriented, extent_band_widths=extent_band_widths)
             body = run_stage(basic_body, stages, oriented, bands)
             upper = run_stage(upper_comfort_trimming, stages, body.splint_body,
                               profile=body.profile, oriented=oriented)
             lower = run_stage(lower_comfort_trimming, stages, upper.comfort_trimmed_splint_brep,
-                              preform.mid_r, profile=body.profile, oriented=oriented)
+                              profile=body.profile, oriented=oriented)
             recessed = direction_indicator(
                 lower.comfort_trimmed_splint_brep, bands.tip_band, oriented.outer_shell_brep,
                 phase9_body=body.splint_body, side_cutter_volume=body.wall_sections.side_cutter_volume,
-                distal_cut_line=body.profile.distal_cut_line, debug=stages).finished_splint
+                distal_cut_line=body.profile.distal_cut_line, wall_thickness_mm=wall_thickness,
+                debug=stages).finished_splint
             tracker = PhaseTracker(debug=stages, stop_after=stop_after, log_fn=log)
             if stages is not None:
                 tracker.phases.extend(stages["_phases"])
             tracker.log_phase(12, "Orientation recess", orientation_recess_preview=recessed)
             embossed = run_stage(id_embossing_gun, stages, recessed, object_id,
-                                 oriented.joint_centroid, oriented.inner_shell_brep)
+                                 oriented.joint_centroid, oriented.inner_shell_brep,
+                                 wall_thickness_mm=wall_thickness)
             members.append(run_stage(orienting_to_build_plate, stages, embossed,
                                      body.profile.proximal_cut_line))
 
