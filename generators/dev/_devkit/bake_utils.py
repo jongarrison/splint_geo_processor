@@ -7,7 +7,9 @@ algorithm - splint-specific logic (input list, calling the algorithm, which debu
 stays in the per-splint harness.py.
 """
 
+import re
 import time as _time
+from pathlib import Path
 import Rhino
 import scriptcontext as sc
 import rhinoscriptsyntax as rs
@@ -47,13 +49,73 @@ def ensure_layer(name, color):
     return name
 
 
+def _local_baked_objects():
+    """Enumerate live local objects, including hidden and locked construction geometry."""
+    settings = Rhino.DocObjects.ObjectEnumeratorSettings()
+    settings.NormalObjects = True
+    settings.HiddenObjects = True
+    settings.LockedObjects = True
+    settings.ReferenceObjects = False
+    settings.IncludeLights = True
+    return list(sc.doc.Objects.GetObjectList(settings))
+
+
 def clear_doc():
-    """Wipe every baked object so each run starts from a clean doc. Also clears Rhino's
-    command history window."""
-    objs = rs.AllObjects()
-    if objs:
-        rs.DeleteObjects(objs)
+    """Remove baked objects and dev construction layers, retaining unrelated document layers."""
+    objects = _local_baked_objects()
+    for obj in objects:
+        if not sc.doc.Objects.Delete(obj, True, True):
+            raise RuntimeError("Could not remove baked object {0}.".format(obj.Id))
+    prefixes = ("DEV_",) + tuple(
+        directory.name + "_" for directory in Path(__file__).resolve().parent.parent.iterdir()
+        if (directory / "harness.py").is_file())
+    construction_layers = [layer for layer in sc.doc.Layers
+                           if not layer.IsDeleted and not layer.IsReference
+                           and any(part.startswith(prefixes) or part in ("labels", "unfinished_construction")
+                                   or re.fullmatch(r"P\d+(?:\.\d+)?_.+", part)
+                                   for part in layer.FullPath.split("::"))]
+    construction_indices = {layer.Index for layer in construction_layers}
+    if sc.doc.Layers.CurrentLayerIndex in construction_indices:
+        neutral_layer = next((layer for layer in sc.doc.Layers
+                              if not layer.IsDeleted and not layer.IsReference
+                              and layer.Index not in construction_indices
+                              and layer.IsVisible and not layer.IsLocked), None)
+        if neutral_layer is None:
+            rs.CurrentLayer(rs.AddLayer())
+        elif not sc.doc.Layers.SetCurrentLayerIndex(neutral_layer.Index, True):
+            raise RuntimeError("Could not switch away from the previous construction layer.")
+    for layer in sorted(construction_layers, key=lambda item: item.FullPath.count("::"), reverse=True):
+        if not sc.doc.Layers.Purge(layer.Index, True):
+            raise RuntimeError("Could not remove construction layer {0}.".format(layer.FullPath))
+    sc.doc.Views.Redraw()
     Rhino.RhinoApp.ClearCommandHistoryWindow()
+    print("Cleared {0} baked object(s) and {1} construction layer(s) before starting the development harness.".format(
+        len(objects), len(construction_layers)))
+    return len(objects)
+
+
+def bake_algorithm_heading(algorithm_name, object_id=None):
+    """Show a large algorithm heading above the current previews, replacing its startup copy."""
+    bounds = rg.BoundingBox.Empty
+    for obj in _local_baked_objects():
+        if obj.Id != object_id:
+            bounds.Union(obj.Geometry.GetBoundingBox(True))
+    point = (rg.Point3d(bounds.Center.X, bounds.Center.Y, bounds.Max.Z + 50.0)
+             if bounds.IsValid else rg.Point3d(0.0, 0.0, 80.0))
+    if object_id is not None:
+        previous = sc.doc.Objects.FindId(object_id)
+        if previous is not None and not sc.doc.Objects.Delete(previous, True, True):
+            raise RuntimeError("Could not replace the algorithm heading.")
+    layer = ensure_layer("DEV_algorithm_heading", (255, 255, 255))
+    dot = rg.TextDot(algorithm_name, point)
+    dot.FontHeight = 32
+    heading_id = sc.doc.Objects.AddTextDot(dot)
+    if str(heading_id) == "00000000-0000-0000-0000-000000000000":
+        raise RuntimeError("Could not bake the algorithm heading.")
+    rs.ObjectLayer(heading_id, layer)
+    rs.ObjectName(heading_id, "DEV_algorithm_heading")
+    sc.doc.Views.Redraw()
+    return heading_id
 
 
 def _bake_one(geom, layer, offset=None, name=None, color=None):
@@ -68,6 +130,8 @@ def _bake_one(geom, layer, offset=None, name=None, color=None):
             geom = geom.DuplicateMesh()
         elif isinstance(geom, rg.Curve):
             geom = geom.DuplicateCurve()
+        elif isinstance(geom, rg.TextEntity):
+            geom = geom.Duplicate()
         elif isinstance(geom, rg.Point3d):
             geom = rg.Point3d(geom)
         if hasattr(geom, "Translate"):
@@ -81,6 +145,8 @@ def _bake_one(geom, layer, offset=None, name=None, color=None):
         guid = sc.doc.Objects.AddMesh(geom)
     elif isinstance(geom, rg.Curve):
         guid = sc.doc.Objects.AddCurve(geom)
+    elif isinstance(geom, rg.TextEntity):
+        guid = sc.doc.Objects.AddText(geom)
     elif isinstance(geom, rg.Point3d):
         guid = sc.doc.Objects.AddPoint(geom)
     # AddBrep/AddCurve can return Guid.Empty (all zeros, not None) on failure; treat it as None.
@@ -105,7 +171,7 @@ def bake(geom, layer, color, offset=None, name=None):
         for item in items:
             count += bake(item, layer, color, offset=offset, name=name)
         return count
-    if not isinstance(geom, (rg.Brep, rg.Mesh, rg.Curve, rg.Point3d)):
+    if not isinstance(geom, (rg.Brep, rg.Mesh, rg.Curve, rg.Point3d, rg.TextEntity)):
         return 0
     ensure_layer(layer, color)
     if _bake_one(geom, layer, offset=offset, name=name, color=color) is not None:
@@ -113,40 +179,69 @@ def bake(geom, layer, color, offset=None, name=None):
     return count
 
 
-def bake_preview(label, geom, layer, color, offset=None, report=None, label_z=None,
-                 label_layer="labels"):
+GEOMETRY_LABEL_Z_OFFSET_MM = 20.0
+GEOMETRY_LABEL_Z_STEP_MM = 5.0
+GEOMETRY_LABEL_X_CLEARANCE_MM = 20.0
+PHASE_COLUMN_WIDTH_MM = 180.0
+PHASE_LABEL_Z_OFFSET_MM = 35.0
+
+
+def _preview_bounds(geom):
+    if isinstance(geom, rg.Point3d):
+        return rg.BoundingBox(geom, geom)
+    if isinstance(geom, (list, tuple, dict)):
+        bounds = rg.BoundingBox.Empty
+        for item in geom.values() if isinstance(geom, dict) else geom:
+            item_bounds = _preview_bounds(item)
+            if item_bounds.IsValid:
+                bounds.Union(item_bounds)
+        return bounds
+    if isinstance(geom, (rg.Brep, rg.Mesh, rg.Curve, rg.TextDot, rg.TextEntity)):
+        return geom.GetBoundingBox(True)
+    return rg.BoundingBox.Empty
+
+
+def bake_preview(label, geom, layer, color, offset=None, report=None,
+                 label_layer="labels", label_points=None):
     """Bake `geom` to `layer` at `offset`, then drop a text-dot label above it.
-    When label_z is given, the label is placed at that absolute Z (pre-offset) instead of
-    computing from the bounding box. Returns baked object count."""
+    Use the point or the top center of the geometry's bounds as the label anchor.
+    Named dictionary entries retain their key paths. Returns baked object count."""
     if geom is None:
         if report:
             report("preview '{0}': geometry missing (None); skipping bake".format(label))
         return 0
+    if isinstance(geom, rg.TextDot):
+        return int(bool(annotate(geom.Point, geom.Text, label_layer, offset=offset)))
+    if isinstance(geom, rg.TextEntity):
+        return bake(geom, layer, color, offset=offset, name=label)
+    if isinstance(geom, dict):
+        return sum(bake_preview(
+            "{0}.{1}".format(label, key), value, layer, color, offset=offset,
+            report=report, label_layer=label_layer, label_points=label_points)
+            for key, value in geom.items())
     count = bake(geom, layer, color, offset=offset, name=label)
     if count == 0:
         return 0
-    # Label position: use explicit label_z when provided, otherwise bbox top + margin.
-    ref = geom[0] if isinstance(geom, (list, tuple)) and len(geom) > 0 else geom
-    try:
-        bbox = ref.GetBoundingBox(True)
-    except Exception:
-        bbox = None
-    if bbox is None:
-        return count
-    cx = 0.5 * (bbox.Min.X + bbox.Max.X)
-    cy = 0.5 * (bbox.Min.Y + bbox.Max.Y)
-    z = label_z if label_z is not None else (bbox.Max.Z + 10.0)
-    top = rg.Point3d(cx, cy, z)
-    if offset is not None:
-        top = rg.Point3d(top.X + offset.X, top.Y + offset.Y, top.Z + offset.Z)
-    ensure_layer(label_layer, (255, 255, 100))
-    dot = rs.AddTextDot(label, (top.X, top.Y, top.Z))
-    if dot:
-        rs.ObjectLayer(dot, label_layer)
+    if isinstance(geom, rg.Point3d):
+        anchor = geom
+    else:
+        bounds = _preview_bounds(geom)
+        if not bounds.IsValid:
+            return count
+        anchor = rg.Point3d(bounds.Center.X, bounds.Center.Y, bounds.Max.Z)
+    label_point = anchor + rg.Vector3d(0.0, 0.0, GEOMETRY_LABEL_Z_OFFSET_MM)
+    if label_points is not None:
+        while any(abs(label_point.X - other.X) < GEOMETRY_LABEL_X_CLEARANCE_MM
+                  and abs(label_point.Z - other.Z) < GEOMETRY_LABEL_Z_STEP_MM - 1e-9
+                  for other in label_points):
+            label_point.Z += GEOMETRY_LABEL_Z_STEP_MM
+        label_points.append(label_point)
+    annotate(label_point, label, label_layer, offset=offset)
     return count
 
 
-def bake_phase_geometry(debug, row_y=0.0, preview_filter=None, report=None, layer_prefix=""):
+def bake_phase_geometry(debug, row_y=0.0, preview_filter=None, report=None, layer_prefix="",
+                        job_label=None):
     """Bake construction keys by phase; filters accept phase numbers, 'N+', or key names."""
     import colorsys
 
@@ -173,38 +268,121 @@ def bake_phase_geometry(debug, row_y=0.0, preview_filter=None, report=None, laye
     color_index = 0
     total_keys = 0
     label_layer = layer_prefix + "labels"
-    for phase in phases:
+    for column, phase in enumerate(phases):
         number = phase["number"]
         phase_match = (not preview_filter or number in filter_phases
                        or (filter_min is not None and number is not None and number >= filter_min))
-        offset = rg.Vector3d(render_index * 100.0, row_y, 0.0)
+        keys = [key for key in phase["keys"] if phase_match or key in filter_keys]
+        if not keys:
+            continue
+        bounds = _preview_bounds([debug.get(key) for key in keys])
+        column_x = column * PHASE_COLUMN_WIDTH_MM
+        offset_x = column_x - bounds.Center.X if bounds.IsValid else column_x
+        offset = rg.Vector3d(offset_x, row_y, 0.0)
         phase_name = ("P{0}_{1}".format(number, phase["title"].replace(" ", "_"))
                       if number is not None else "unfinished_construction")
         layer_name = layer_prefix + phase_name
         keys_baked = 0
-        for key in phase["keys"]:
-            if not phase_match and key not in filter_keys:
-                continue
+        title_point = rg.Point3d(column_x - offset_x, 0.0, PHASE_LABEL_Z_OFFSET_MM)
+        label_points = [title_point]
+        for key in keys:
             hue = (color_index * 0.618033988749895) % 1.0
             red, green, blue = colorsys.hsv_to_rgb(hue, 0.6, 0.9)
             color = (int(red * 255), int(green * 255), int(blue * 255))
             count = bake_preview(
                 key, debug.get(key), layer_name, color, offset=offset,
-                label_z=20.0 + keys_baked * 8.0, label_layer=label_layer)
+                label_layer=label_layer, label_points=label_points)
             if count:
                 keys_baked += 1
                 color_index += 1
         if keys_baked:
+            if render_index == 0 and job_label:
+                if bounds.IsValid:
+                    label_top = max(point.Z for point in label_points)
+                    anchor = rg.Point3d(bounds.Center.X, bounds.Center.Y,
+                                        max(bounds.Max.Z, label_top) + 35.0)
+                    annotate(anchor, job_label, label_layer, offset=offset)
             title = ("Phase {0}: {1}".format(number, phase["title"])
                      if number is not None else "Unfinished construction")
-            annotate(rg.Point3d(0.0, 0.0, 35.0 + keys_baked * 8.0),
-                     title, label_layer, offset=offset)
+            annotate(title_point, title, label_layer, offset=offset)
+            if bounds.IsValid:
+                report_fn("  {0}: X bounds [{1:.1f}, {2:.1f}] mm".format(
+                    title, bounds.Min.X + offset_x, bounds.Max.X + offset_x))
             report_fn("  {0}: baked {1} key(s) on layer {2}".format(title, keys_baked, layer_name))
             render_index += 1
             total_keys += keys_baked
     if not total_keys:
         report_fn("  (no construction geometry to preview)")
     return total_keys
+
+
+def add_finger_phase_overlays(debug, model, expected_angle, report):
+    """Add visual references to the Extend 2 and Flex 2 developer previews."""
+    import math
+    from Rhino.DocObjects import TextHorizontalAlignment, TextVerticalAlignment
+    from Rhino.Geometry.Intersect import Intersection
+
+    phases = {phase["number"]: phase for phase in debug.get("_phases", [])}
+
+    def add(phase_number, key, geometry):
+        debug[key] = geometry
+        phase = phases[phase_number]
+        phase["keys"] = [*phase["keys"], key]
+
+    if 4 not in phases:
+        return
+    shell = debug["outer_shell_brep"]
+    first = debug["first_segment_line"]
+    second = debug["second_segment_line"]
+    straight = first.PointAtEnd - first.PointAtStart
+    bent = second.PointAtEnd - second.PointAtStart
+    angle = rg.Vector3d.VectorAngle(straight, bent)
+    degrees = math.degrees(angle)
+    report("PIP bend: observed {:.2f} deg; input {:.2f} deg".format(degrees, expected_angle))
+    straight.Unitize()
+    bent.Unitize()
+    shell_bottom = shell.GetBoundingBox(True).Min.Z
+    axes = (first.DuplicateCurve(), second.DuplicateCurve())
+    diagram_top = max(axis.GetBoundingBox(True).Max.Z for axis in axes)
+    shift = rg.Vector3d(0.0, 0.0, shell_bottom - diagram_top - 45.0)
+    for axis in axes:
+        axis.Translate(shift)
+    joint = axes[1].PointAtStart
+    reference = rg.LineCurve(joint, joint + straight * second.GetLength())
+    add(4, "pip_bend_axes", axes)
+    text_anchor = joint + straight * 17.0 + rg.Vector3d.ZAxis * 4.0
+    if 1e-8 < angle < math.pi - 1e-8:
+        bisector = straight + bent
+        bisector.Unitize()
+        diagram_mid = joint + bisector * 12.0
+        arc = rg.Arc(joint + straight * 12.0, diagram_mid, joint + bent * 12.0)
+        add(4, "pip_bend_arc", rg.ArcCurve(arc))
+        text_anchor = joint + bisector * 17.0
+    add(4, "pip_straight_reference", reference)
+    text_plane = rg.Plane(text_anchor, rg.Vector3d.XAxis, rg.Vector3d.ZAxis)
+    style = sc.doc.DimStyles.Current.Duplicate()
+    style.TextHeight = 3.0
+    style.TextHorizontalAlignment = TextHorizontalAlignment.Center
+    style.TextVerticalAlignment = TextVerticalAlignment.Middle
+    angle_text = rg.TextEntity.Create("{:.1f}\u00b0".format(degrees), text_plane, style, False, 0, 0)
+    angle_text.TextHeight = 3.0
+    add(4, "pip_observed_angle", angle_text)
+
+    if 7 in phases:
+        add(7, "side_cutter_outer_shell", shell)
+    if 9 not in phases:
+        return
+    for phalanx in ("proximal", "middle"):
+        frame = model.get_perp_frame(phalanx, 0.5)
+        if frame is None or not frame.Transform(debug["first_orientation_shift_transform"]):
+            raise RuntimeError("Could not align the {} midpoint frame".format(phalanx))
+        success, sections, _ = Intersection.BrepPlane(shell, frame, model.tolerance)
+        if not success or not sections:
+            report("No outer shell section at the {} midpoint; skipping preview ring".format(phalanx))
+            continue
+        radius = max(frame.Origin.DistanceTo(section.PointAt(parameter))
+                     for section in sections for parameter in section.DivideByCount(128, True))
+        add(9, phalanx + "_50_percent_ring", rg.Circle(frame, radius + 1.0).ToNurbsCurve())
 
 
 def annotate(point, text, layer, offset=None):

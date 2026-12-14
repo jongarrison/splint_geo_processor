@@ -4,6 +4,10 @@ import time
 
 
 def resolve_outbox_dir():
+    import scriptcontext as sc
+    context = sc.sticky.get("SF_RHINO_RUN_CONTEXT")
+    if context:
+        return context["outbox_dir"]
     try:
         # Prefer centralized path conventions used by GH scripts.
         from splintcommon import splint_outbox_dir  # type: ignore
@@ -40,8 +44,8 @@ def write_probe_file():
 
         print('rhino_health_probe_written')
     except Exception as err:
-        # Never let probe exceptions bubble to Rhino UI modal dialogs.
         print('rhino_health_probe_error: {0}'.format(err))
+        raise
 
 
 if __name__ == '__main__':

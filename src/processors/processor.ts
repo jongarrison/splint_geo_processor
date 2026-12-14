@@ -6,12 +6,14 @@ import { execSync } from 'node:child_process';
 import { sleep } from '../utils/sleep.js';
 import type { AppConfig } from '../config.js';
 import {
-  runPipeline,
   executeRhinoCommand,
   ensureRhinoRunning,
   closeRhino,
   isRhinoRunning,
-} from './pipeline.js';
+  isRhinoRunUncertain,
+  withRhinoSession,
+} from '../rhino/manager.js';
+import { runPipeline } from './pipeline.js';
 import { upload } from '@vercel/blob/client';
 import FormData from 'form-data';
 import { cleanupOldFiles } from '../utils/cleanup.js';
@@ -261,7 +263,8 @@ export class Processor {
           this.logger.debug({ keys }, 'next-job shape');
         } catch {}
 
-  // Write input JSON to inbox. Filename: {algorithmName}_{designJobId}.json
+      await withRhinoSession(this.config.rhinoCodeCli || 'dry-run', async () => {
+    // Write input JSON to inbox. Filename: {algorithmName}_{designJobId}.json
   // Clean out all files in the inbox before writing new input
   try {
     const existingFiles = fs.readdirSync(this.inbox);
@@ -476,13 +479,21 @@ export class Processor {
         } finally {
           // Archive job files (inbox and any produced outbox files) regardless of success/failure
           try {
-            await this.archiveJobFiles(archiveDirName, inboxJson);
+            if (isRhinoRunUncertain()) {
+              this.logger.warn({ jobArchiveDir, inboxJson, outbox: this.outbox }, 'Rhino completion unconfirmed; leaving live files in place for diagnosis');
+            } else {
+              await this.archiveJobFiles(archiveDirName, inboxJson);
+            }
           } catch (archiveErr: any) {
             this.logger.warn({ err: archiveErr?.message, objectId, id: idPart }, 'Archiving job files failed');
           }
           try { jobLogStream.end(); } catch {}
           this.logger.info({ id: idPart, objectId }, 'Finished processing');
         }
+        }, this.logger).catch(async (error: Error) => {
+          await this.reportResult(idPart, false, error.message, undefined, objectId);
+          throw error;
+        });
       } catch (err: any) {
         // Enhanced error handling with detailed logging for better debugging
         const errorCode = err?.code || err?.response?.status || 'UNKNOWN';
@@ -938,17 +949,23 @@ export class Processor {
    * Read-only -- no server mutations.
    */
   async inspect(jobIdentifier: string, saveFixture = false) {
+    return withRhinoSession(this.config.rhinoCodeCli || 'inspect', () => this.inspectInSession(jobIdentifier, saveFixture), this.logger);
+  }
+
+  private async inspectInSession(jobIdentifier: string, saveFixture: boolean) {
     this.logger.info({ jobIdentifier }, 'Inspect: fetching job from server');
 
     const resp = await this.http.get(`/api/design-processing/job-by-id/${encodeURIComponent(jobIdentifier)}`);
 
     if (resp.status === 404) {
       this.logger.error({ jobIdentifier }, 'Inspect: job not found (checked both UUID and objectId)');
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
     if (resp.status !== 200) {
       this.logger.error({ status: resp.status, data: resp.data }, 'Inspect: failed to fetch job');
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
 
     const job = resp.data as any;
@@ -1052,7 +1069,7 @@ export class Processor {
         objectId: job.objectId,
         algorithm: algoPart,
       }, 'Inspect: complete - Python-only generator, skipping Grasshopper launch');
-      process.exit(0);
+      return;
     }
 
     // Resolve GH script path
@@ -1061,12 +1078,14 @@ export class Processor {
 
     if (!fs.existsSync(ghScriptAbs)) {
       this.logger.error({ ghScript: ghScriptAbs }, 'Inspect: Grasshopper script not found');
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
 
     if (!this.config.rhinoCodeCli || !this.config.rhinoCli) {
       this.logger.error('Inspect: RHINOCODE_CLI or RHINO_CLI not configured');
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
 
     // Launch Rhino
@@ -1079,7 +1098,8 @@ export class Processor {
 
     if (!rhinoRunning) {
       this.logger.error('Inspect: failed to start Rhino');
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
 
     await new Promise(resolve => setTimeout(resolve, 3000));
@@ -1115,7 +1135,6 @@ export class Processor {
       objectId: job.objectId,
       algorithm: algoPart,
     }, 'Inspect: complete - Grasshopper is open for manual inspection');
-    process.exit(0);
   }
 
   /**
@@ -1429,6 +1448,13 @@ export class Processor {
    * with success, timing, meta, log snippet, and union method (if found in log).
    */
   private async runFixture(
+    fixtureName: string,
+    fixturePayload: { id: string; algorithm: string; params: any; metadata?: any }
+  ): Promise<FixtureResult> {
+    return withRhinoSession(this.config.rhinoCodeCli || 'dry-run', () => this.runFixtureInSession(fixtureName, fixturePayload), this.logger);
+  }
+
+  private async runFixtureInSession(
     fixtureName: string,
     fixturePayload: { id: string; algorithm: string; params: any; metadata?: any }
   ): Promise<FixtureResult> {

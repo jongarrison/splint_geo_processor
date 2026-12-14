@@ -13,6 +13,9 @@ node_modules/
 **/__pycache__
 stubs/*
 
+# Workspace-local scratch scripts and diagnostics
+.tmp/
+
 # Test fixture results (ephemeral, regenerated on each run)
 test-fixtures/*.result.json
 

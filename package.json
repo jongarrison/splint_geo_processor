@@ -15,6 +15,8 @@
     "capture": "tsx src/index.ts --capture",
     "capture:prod": "ENV_MODE=production tsx src/index.ts --capture",
     "test:generators": "tsx src/index.ts --test",
+    "test:rhino": "tsx --test tests/rhino.test.ts",
+    "rhino": "tsx src/rhino/run.ts",
     "rhino-uptime": "tsx scripts/rhino-uptime.ts"
   },
   "dependencies": {

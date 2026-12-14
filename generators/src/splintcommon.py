@@ -48,6 +48,9 @@ def get_outbox_job_confirmation_filepath(jobname):
     return os.path.join(splint_outbox_dir, f"{jobname}.json")
 
 def get_log_filepath():
+    context = sc.sticky.get("SF_RHINO_RUN_CONTEXT")
+    if context:
+        return context["log_path"]
     return os.path.join(splint_outbox_dir, "log.txt")
 
 def get_generator_filepath():
@@ -59,6 +62,8 @@ def log(message):
     elapsed = time.time() - _log_t0
     print("[{:.1f}s] log:{}".format(elapsed, message))
     sys.stdout.flush()
+    if sc.sticky.get("SF_RHINO_RUN_CONTEXT"):
+        return
     with open(get_log_filepath(), "a", encoding='utf-8') as f:
         f.write("{}\n".format(message))
 
