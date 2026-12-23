@@ -61,11 +61,11 @@ for _p in (_SRC, _DEVKIT):
     if str(_p) not in sys.path:
         sys.path.append(str(_p))
 
-# Truncate the Rhino log so each run starts clean (the file grows forever otherwise).
+# Direct runs retain the legacy log; managed runs already have a private log.
 import splintcommon
 reload(splintcommon)
 _rhino_log = Path(splintcommon.get_log_filepath())
-if _rhino_log.exists():
+if _rhino_log.exists() and not splintcommon.sc.sticky.get("SF_RHINO_RUN_CONTEXT"):
     _rhino_log.write_text("", encoding="utf-8")
 
 # Reload the module chain so edits since the Rhino session started are picked up. FingerGutter
@@ -93,7 +93,6 @@ ensure_layer = bk.ensure_layer
 
 def main():
     report("=== FingerGutter dev harness ===")
-    bk.clear_doc()
 
     if STOP_AFTER is not None:
         report("STOP_AFTER = {0} (pipeline will halt after this phase)".format(STOP_AFTER))
@@ -103,7 +102,7 @@ def main():
         marker = "  <== running" if name in INPUT_FILES else ""
         report("  - {0}{1}".format(name, marker))
 
-    # Validate every configured input before touching the doc, so a typo doesn't half-clear it.
+    # Validate all inputs before generating or baking any previews.
     input_paths = []
     for name in INPUT_FILES:
         p = _INPUTS / name

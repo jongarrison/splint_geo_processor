@@ -30,24 +30,26 @@ SWITCHING INPUTS
 # One or more inputs to run in the same session. Each row is offset in +Y so results sit
 # side-by-side without overlapping. Add / remove entries freely.
 INPUT_FILES = [
-    "AASA_20.json",
-    "ASAA_BTR8_prod.json", #prob
-    "ASAX_20deg.json",
-    "ASSA_20.json",
-    "XASA_ZM1Q_prod.json",
-    "2QY6_prod_exact.json",
-    "MX2E.json",
-    "AASX_20.json", #prob
-    "RVN0.json",
-    "JC8E.json", #!!! fails by running for a long time, but still creating log output
-    "KGAS.json", #fails by running for a long time, but still creating log output
-    "8CH7.json",
-    "TRK4.json", # 8/19/26 failed to generate ramp and overly slender anchor connections
-    "XR08.json", # 8/28/26 ramp doesn't attach properly because of bug when relative_elevation_angle is negative
-    "SMQF.json", # 9/17/26 ramp doesn't generate for this 0 deg 3 finger support
-    "4CMH.json", # 10/1/26 failed to generate ramp, -14 elevation angle
-    "WR4N.json", # 10/27/26 noticed a non-manifold older geometry issue
-    "93HK.json", #11/3/26 based on Ryan Walter's SPCE failure at a high relative elevation angle and short p1 lengths
+    # "AASA_20.json",
+    # "ASAA_BTR8_prod.json", #prob
+    # "ASAX_20deg.json",
+    # "ASSA_20.json",
+    # "XASA_ZM1Q_prod.json",
+    # "2QY6_prod_exact.json",
+    # "MX2E.json",
+    # "AASX_20.json", #prob
+    # "RVN0.json",
+    # "JC8E.json", #!!! fails by running for a long time, but still creating log output
+    # "KGAS.json", #fails by running for a long time, but still creating log output
+    # "8CH7.json",
+    # "TRK4.json", # 8/19/26 failed to generate ramp and overly slender anchor connections
+    # "XR08.json", # 8/28/26 ramp doesn't attach properly because of bug when relative_elevation_angle is negative
+    # "SMQF.json", # 9/17/26 ramp doesn't generate for this 0 deg 3 finger support
+    # "4CMH.json", # 10/1/26 failed to generate ramp, -14 elevation angle
+    # "WR4N.json", # 10/27/26 noticed a non-manifold older geometry issue
+    # "93HK.json", #11/3/26 based on Ryan Walter's SPCE failure at a high relative elevation angle and short p1 lengths
+    # "AWFZ.json" # 11/11/26 Lorenzo
+    "9Z68.json" # 11/24/26 Ryan Walter - two supported fingers don't appear to be supported at the same height, Probably a measurement issue.
 ]
 
 ENABLE_MESH_EXPORT = False  # when True, export 3mf to outputs/ (same path prod uses)
@@ -86,11 +88,11 @@ for _p in (_SRC, _DEVKIT):
     if str(_p) not in sys.path:
         sys.path.append(str(_p))
 
-# Truncate the Rhino log so each run starts clean (the file grows forever otherwise).
+# Direct runs retain the legacy log; managed runs already have a private log.
 import splintcommon
 reload(splintcommon)
 _rhino_log = Path(splintcommon.get_log_filepath())
-if _rhino_log.exists():
+if _rhino_log.exists() and not splintcommon.sc.sticky.get("SF_RHINO_RUN_CONTEXT"):
     _rhino_log.write_text("", encoding="utf-8")
 
 # Reload the module chain so edits since the Rhino session started are picked up. RelativeMotion
@@ -122,7 +124,6 @@ ensure_layer = bk.ensure_layer
 
 def main():
     report("=== RelativeMotion dev harness ===")
-    bk.clear_doc()
 
     if STOP_AFTER is not None:
         report("STOP_AFTER = {0} (pipeline will halt after this phase)".format(STOP_AFTER))
@@ -132,7 +133,7 @@ def main():
         marker = "  <== running" if name in INPUT_FILES else ""
         report("  - {0}{1}".format(name, marker))
 
-    # Validate every configured input before touching the doc, so a typo doesn't half-clear it.
+    # Validate all inputs before generating or baking any previews.
     input_paths = []
     for name in INPUT_FILES:
         p = _INPUTS / name
