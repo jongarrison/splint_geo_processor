@@ -15,6 +15,7 @@ stubs/*
 
 # Workspace-local scratch scripts and diagnostics
 .tmp/
+rhino-session.lock
 
 # Test fixture results (ephemeral, regenerated on each run)
 test-fixtures/*.result.json

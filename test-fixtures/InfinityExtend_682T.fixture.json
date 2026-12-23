@@ -1,0 +1,8 @@
+{
+  "id": "cmpoju5uc0001kz04dls1q2la",
+  "algorithm": "InfinityExtend",
+  "params": "{\"root_circumference_mm\":61,\"mid_circumference_mm\":57,\"tip_circumference_mm\":49,\"inter_phalanx_distance_mm\":26,\"flexion_degrees\":15}",
+  "metadata": {
+    "objectId": "682T"
+  }
+}

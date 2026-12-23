@@ -1,0 +1,7 @@
+{
+  "algorithm": "InfinityFlex",
+  "params": "{\"root_circumference_mm\":63,\"mid_circumference_mm\":60,\"tip_circumference_mm\":53,\"flexion_degrees\":40,\"inter_phalanx_distance_mm\":43.5,\"include_slit\":false}",
+  "metadata": {
+    "objectId": "RNP1"
+  }
+}

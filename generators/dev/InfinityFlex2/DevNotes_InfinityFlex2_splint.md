@@ -18,6 +18,23 @@ This is a working development conversion, not clinical or production certificati
 
 ## Running and Inspecting
 
+For a legacy comparison, use a scratch Rhino document in millimeters. From this directory,
+run the Python harness with IDs from `test-fixtures`, capture each matching legacy export,
+then open the comparison in the same order:
+
+```sh
+../_devkit/run_harness.sh "$PWD/harness.py" XK83 BBTQ
+../_devkit/run_harness.sh "$PWD/capture_legacy.py" XK83
+../_devkit/run_harness.sh "$PWD/capture_legacy.py" BBTQ
+../_devkit/run_harness.sh "$PWD/compare.py" XK83 BBTQ
+```
+
+The comparison shares the Extend2 viewer and isolated legacy replay. Expect two columns
+in the order above, with a legacy Grasshopper mesh and a Python mesh in each. The viewer
+translates preview copies without rotating or scaling them. Each launcher call clears the
+active preview first. If replay produces a different format than an existing legacy export,
+move the older file out of `outputs/legacy/` before retrying; keep one format per ID.
+
 Open Rhino 8, then run:
 
 ```sh

@@ -1,0 +1,9 @@
+{
+  "id": "cmvqy8hmn000djw08crs53uh5",
+  "algorithm": "InfinityExtend",
+  "note": "Extreme distal taper (47 mm mid to 26 mm tip). The legacy lip trim leaves a groove; use this case to check that InfinityExtend2 keeps the distal transition smooth.",
+  "params": "{\"root_circumference_mm\":53,\"mid_circumference_mm\":47,\"tip_circumference_mm\":26,\"inter_phalanx_distance_mm\":26,\"flexion_degrees\":-3}",
+  "metadata": {
+    "objectId": "BR4F"
+  }
+}

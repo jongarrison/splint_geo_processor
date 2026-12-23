@@ -1,0 +1,7 @@
+{
+  "algorithm": "InfinityFlex",
+  "params": "{\"root_circumference_mm\":58,\"mid_circumference_mm\":62,\"tip_circumference_mm\":58,\"flexion_degrees\":10,\"inter_phalanx_distance_mm\":36,\"include_slit\":false}",
+  "metadata": {
+    "objectId": "E9F7"
+  }
+}

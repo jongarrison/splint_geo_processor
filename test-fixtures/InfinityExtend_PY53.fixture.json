@@ -1,0 +1,9 @@
+{
+  "id": "cmux6vlrj000pl804bpjp8jsn",
+  "algorithm": "InfinityExtend",
+  "note": "Follow up on the distal lip trim at -45 degrees. Compare the finished distal transition with the legacy mesh before changing the trim.",
+  "params": "{\"root_circumference_mm\":60,\"mid_circumference_mm\":69,\"tip_circumference_mm\":53,\"inter_phalanx_distance_mm\":30,\"flexion_degrees\":-45}",
+  "metadata": {
+    "objectId": "PY53"
+  }
+}

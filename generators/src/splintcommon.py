@@ -284,6 +284,18 @@ def load_dev_data(geo_algorithm_name):
 
 
 def load_job_data(is_production_mode, geo_algorithm_name):
+    context = sc.sticky.get("SF_RHINO_RUN_CONTEXT", {})
+    fixture_path = context.get("legacy_fixture_path")
+    if fixture_path is not None:
+        fixture = Path(fixture_path)
+        raw_data = fixture.read_text(encoding="utf-8")
+        data = json.loads(raw_data)
+        if data.get("algorithm") != geo_algorithm_name:
+            raise ValueError(f"Fixture {fixture.name} is not for {geo_algorithm_name}")
+        data["jobname"] = fixture.stem
+        job_data = extract_server_params_data(data)
+        return job_data, job_data["objectId"], fixture.stem, context["outbox_dir"], raw_data
+
     jobname = "LocalDev"
     objectID = "NONE"
     job_data = None

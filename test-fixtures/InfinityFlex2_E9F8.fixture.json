@@ -1,0 +1,5 @@
+{
+  "algorithm": "InfinityFlex2",
+  "params": "{\"root_circumference_mm\":58,\"mid_circumference_mm\":62,\"tip_circumference_mm\":58,\"flexion_degrees\":10,\"proximal_phalanx_length_mm\":44,\"distal_phalanx_length_mm\":28,\"joint_to_root_band_middle_mm\":20,\"joint_to_tip_band_middle_mm\":15,\"wall_thickness_augmentation_mm\":0.5,\"proximal_band_width_augmentation_mm\":-1,\"distal_band_width_augmentation_mm\":2}",
+  "metadata": { "objectId": "E9F8" }
+}

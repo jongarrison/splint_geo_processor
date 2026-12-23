@@ -1,0 +1,8 @@
+{
+  "id": "cmwoc2p5d0010l808gxj8zhpg",
+  "algorithm": "InfinityExtend",
+  "params": "{\"root_circumference_mm\":52,\"mid_circumference_mm\":50,\"tip_circumference_mm\":47,\"inter_phalanx_distance_mm\":25,\"flexion_degrees\":20}",
+  "metadata": {
+    "objectId": "N3R0"
+  }
+}

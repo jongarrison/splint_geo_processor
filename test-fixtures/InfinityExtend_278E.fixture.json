@@ -1,0 +1,8 @@
+{
+  "id": "cmwo4igon0003ku07py8y6qli",
+  "algorithm": "InfinityExtend",
+  "params": "{\"root_circumference_mm\":57.5,\"mid_circumference_mm\":55,\"tip_circumference_mm\":49.5,\"inter_phalanx_distance_mm\":26,\"flexion_degrees\":25}",
+  "metadata": {
+    "objectId": "278E"
+  }
+}

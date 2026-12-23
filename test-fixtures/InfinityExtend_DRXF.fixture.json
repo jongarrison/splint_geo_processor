@@ -1,0 +1,8 @@
+{
+  "id": "cmo7wgmxv0004la04355zbk6s",
+  "algorithm": "InfinityExtend",
+  "params": "{\"root_circumference_mm\":76,\"mid_circumference_mm\":68,\"tip_circumference_mm\":62,\"inter_phalanx_distance_mm\":34,\"flexion_degrees\":45}",
+  "metadata": {
+    "objectId": "DRXF"
+  }
+}

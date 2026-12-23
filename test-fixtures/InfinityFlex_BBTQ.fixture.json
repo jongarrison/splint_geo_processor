@@ -1,0 +1,8 @@
+{
+  "id": "cmx6o67410003la07gxdf0fmj",
+  "algorithm": "InfinityFlex",
+  "params": "{\"root_circumference_mm\":88,\"mid_circumference_mm\":88,\"tip_circumference_mm\":51,\"inter_phalanx_distance_mm\":24,\"flexion_degrees\":0,\"include_slit\":false}",
+  "metadata": {
+    "objectId": "BBTQ"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "algorithm": "InfinityFlex2",
+  "params": "{\"root_circumference_mm\":52,\"mid_circumference_mm\":44,\"tip_circumference_mm\":42,\"flexion_degrees\":10,\"proximal_phalanx_length_mm\":34,\"distal_phalanx_length_mm\":24,\"show_dip_directions\":true}",
+  "metadata": {
+    "objectId": "3VVD"
+  }
+}

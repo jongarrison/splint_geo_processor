@@ -1,0 +1,8 @@
+{
+  "id": "cmwo38mu6000vlb07garxtwjf",
+  "algorithm": "InfinityExtend",
+  "params": "{\"root_circumference_mm\":57,\"mid_circumference_mm\":55,\"tip_circumference_mm\":49,\"inter_phalanx_distance_mm\":26,\"flexion_degrees\":20}",
+  "metadata": {
+    "objectId": "345A"
+  }
+}

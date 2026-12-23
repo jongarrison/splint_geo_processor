@@ -1,0 +1,8 @@
+{
+  "id": "cmvzomqvi0009jp08y07121fd",
+  "algorithm": "InfinityFlex",
+  "params": "{\"root_circumference_mm\":69,\"mid_circumference_mm\":67,\"tip_circumference_mm\":59,\"inter_phalanx_distance_mm\":32,\"flexion_degrees\":20,\"include_slit\":false}",
+  "metadata": {
+    "objectId": "XXCY"
+  }
+}

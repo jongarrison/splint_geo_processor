@@ -1,6 +1,7 @@
 """Exercise the Rhino-side execution contract without launching Rhino."""
 
 import io
+import json
 import runpy
 import sys
 import tempfile
@@ -69,6 +70,55 @@ class DevHarnessTests(unittest.TestCase):
                 self.assertEqual(events, ["reset"] if fail_reset else [
                     "reset", "startup heading", "harness", "final heading"])
                 self.assertIs(context.doc, previous_document)
+
+
+class LegacyFixtureTests(unittest.TestCase):
+    def test_replay_is_isolated_and_normal_loading_resumes(self):
+        root = Path(__file__).resolve().parents[1]
+        algorithm = "InfinityExtend"
+        sticky = {"SF_RHINO_RUN_CONTEXT": {}}
+        geometry = types.ModuleType("Rhino.Geometry")
+        geometry.Brep = object
+        rhino = types.ModuleType("Rhino")
+        rhino.Geometry = geometry
+        modules = {
+            "Rhino": rhino,
+            "Rhino.Geometry": geometry,
+            "rhinoscriptsyntax": types.ModuleType("rhinoscriptsyntax"),
+            "scriptcontext": types.SimpleNamespace(sticky=sticky),
+        }
+        with tempfile.TemporaryDirectory() as home, patch.dict(sys.modules, modules), \
+                patch("pathlib.Path.expanduser", return_value=Path(home)), redirect_stdout(io.StringIO()):
+            namespace = runpy.run_path(str(root / "generators/src/splintcommon.py"))
+            load = namespace["load_job_data"]
+            inbox = Path(namespace["splint_inbox_dir"])
+            outbox = namespace["splint_outbox_dir"]
+            production_job = json.dumps({
+                "algorithm": algorithm, "params": '{"example": 1}', "metadata": {"objectId": "PROD"},
+            })
+            (inbox / f"{algorithm}_PROD.json").write_text(production_job, encoding="utf-8")
+            production_result = (
+                {"example": 1, "jobname": f"{algorithm}_PROD", "objectId": "PROD"},
+                "PROD", f"{algorithm}_PROD", outbox, production_job,
+            )
+            self.assertEqual(load(True, algorithm), production_result)
+
+            fixture = Path(home) / "replay.json"
+            replay_job = json.dumps({
+                "algorithm": algorithm, "params": '{"example": 2}', "metadata": {"objectId": "TEST"},
+            })
+            fixture.write_text(replay_job, encoding="utf-8")
+            private_outbox = str(Path(home) / "private-outbox")
+            context = {"legacy_fixture_path": str(fixture), "outbox_dir": private_outbox}
+            with patch.dict(sticky, {"SF_RHINO_RUN_CONTEXT": context}):
+                self.assertEqual(load(True, algorithm), (
+                    {"example": 2, "jobname": "replay", "objectId": "TEST"},
+                    "TEST", "replay", private_outbox, replay_job,
+                ))
+                with self.assertRaisesRegex(ValueError, "is not for InfinityFlex"):
+                    load(True, "InfinityFlex")
+
+            self.assertEqual(load(True, algorithm), production_result)
 
 
 class RhinoRunTests(unittest.TestCase):

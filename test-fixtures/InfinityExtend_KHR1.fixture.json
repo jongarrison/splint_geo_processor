@@ -1,0 +1,8 @@
+{
+  "id": "cmux0b73z000bl0049r0vhps1",
+  "algorithm": "InfinityExtend",
+  "params": "{\"root_circumference_mm\":60,\"mid_circumference_mm\":58,\"tip_circumference_mm\":53,\"inter_phalanx_distance_mm\":25,\"flexion_degrees\":45}",
+  "metadata": {
+    "objectId": "KHR1"
+  }
+}

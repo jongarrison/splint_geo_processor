@@ -1,0 +1,8 @@
+{
+  "id": "cmv8lxm3p000pl506q34nt3hp",
+  "algorithm": "InfinityFlex",
+  "params": "{\"root_circumference_mm\":57,\"mid_circumference_mm\":61,\"tip_circumference_mm\":61,\"inter_phalanx_distance_mm\":24,\"flexion_degrees\":15,\"include_slit\":false}",
+  "metadata": {
+    "objectId": "30B1"
+  }
+}

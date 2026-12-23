@@ -1,0 +1,5 @@
+{
+  "algorithm": "InfinityExtend2",
+  "params": "{\"root_circumference_mm\":52,\"mid_circumference_mm\":46,\"tip_circumference_mm\":42,\"flexion_degrees\":40,\"proximal_phalanx_length_mm\":42,\"distal_phalanx_length_mm\":25,\"joint_to_root_band_middle_mm\":16.8,\"joint_to_tip_band_middle_mm\":13,\"wall_thickness_augmentation_mm\":0.5,\"proximal_band_width_augmentation_mm\":-1,\"distal_band_width_augmentation_mm\":2}",
+  "metadata": { "objectId": "ZGKX" }
+}

@@ -1,0 +1,7 @@
+{
+  "algorithm": "InfinityExtend2",
+  "params": "{\"root_circumference_mm\":60,\"mid_circumference_mm\":59,\"tip_circumference_mm\":62,\"proximal_phalanx_length_mm\":43,\"distal_phalanx_length_mm\":28,\"flexion_degrees\":0}",
+  "metadata": {
+    "objectId": "SRHC"
+  }
+}

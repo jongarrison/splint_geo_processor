@@ -1,0 +1,8 @@
+{
+  "id": "cmw0xkx200007l808q8neebwd",
+  "algorithm": "InfinityFlex",
+  "params": "{\"root_circumference_mm\":62,\"mid_circumference_mm\":59,\"tip_circumference_mm\":50,\"inter_phalanx_distance_mm\":35,\"flexion_degrees\":15,\"include_slit\":false}",
+  "metadata": {
+    "objectId": "MS8M"
+  }
+}

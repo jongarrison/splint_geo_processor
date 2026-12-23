@@ -1,0 +1,8 @@
+{
+  "id": "cmx8fz9so000dla08zcwb35zr",
+  "algorithm": "InfinityFlex",
+  "params": "{\"root_circumference_mm\":65,\"mid_circumference_mm\":67,\"tip_circumference_mm\":63,\"inter_phalanx_distance_mm\":35,\"flexion_degrees\":15,\"include_slit\":false}",
+  "metadata": {
+    "objectId": "XK83"
+  }
+}
