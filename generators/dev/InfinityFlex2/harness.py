@@ -42,6 +42,34 @@ def check_indicator_clearance(debug):
         raise RuntimeError("Direction indicator intersects the build plate.")
 
 
+def export_worn_reference(mesh, debug, fixture_path, object_id):
+    from Rhino.Geometry import Point3d
+
+    rotation = debug["build_plate_rotation_transform"]
+
+    def coords(point):
+        return [point.X, point.Y, point.Z]
+
+    def oriented(point):
+        copy = Point3d(point)
+        copy.Transform(rotation)
+        return coords(copy)
+
+    proximal = debug["first_segment_line"]
+    distal = debug["second_segment_line"]
+    path = _OUTPUTS / f"DEV_InfinityFlex2_{object_id}.worn.json"
+    path.write_text(json.dumps({
+        "fixture": fixture_path.name,
+        "units": "mm",
+        "centerline": [oriented(proximal.PointAtStart), oriented(proximal.PointAtEnd),
+                       oriented(distal.PointAtEnd)],
+        "vertices": [coords(point) for point in mesh.Vertices],
+        "faces": [[face.A, face.B, face.C] if face.IsTriangle
+                  else [face.A, face.B, face.C, face.D] for face in mesh.Faces],
+    }), encoding="utf-8")
+    report(f"Worn reference saved: {path}")
+
+
 def main():
     """Keep geometry in the generator and preview/export responsibilities in this harness."""
     report("=== InfinityFlex2 dev harness ===")
@@ -59,7 +87,10 @@ def main():
     from splint_generator import StopAfterPhase
 
     inputs = []
-    fixture_ids = [value.upper() for value in sys.argv[1:]]
+    export_worn = "--worn-reference" in sys.argv[1:]
+    fixture_ids = [value.upper() for value in sys.argv[1:] if value != "--worn-reference"]
+    if export_worn and not fixture_ids:
+        raise ValueError("--worn-reference requires a fixture ID.")
     if any(not value.isascii() or not value.isalnum() for value in fixture_ids):
         raise ValueError("Fixture IDs must be ASCII alphanumeric.")
     for object_id in fixture_ids:
@@ -140,6 +171,10 @@ def main():
             report("Mesh export skipped: generation stopped early.")
         else:
             report("Mesh export disabled (ENABLE_MESH_EXPORT = False).")
+        if export_worn:
+            if result is None:
+                raise RuntimeError("A finished mesh is required for a worn reference.")
+            export_worn_reference(result.mesh, debug, path, object_id)
 
     report("done. report written to {0}".format(_REPORT))
 
