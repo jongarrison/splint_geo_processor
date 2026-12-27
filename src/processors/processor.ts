@@ -11,6 +11,7 @@ import {
   closeRhino,
   isRhinoRunning,
   isRhinoRunUncertain,
+  RhinoSessionLockedError,
   withRhinoSession,
 } from '../rhino/manager.js';
 import { runPipeline } from './pipeline.js';
@@ -180,11 +181,16 @@ export class Processor {
     // Pre-warm Rhino if configured to keep it alive between jobs
     if (this.config.keepRhinoAlive && this.config.rhinoCli && this.config.rhinoCodeCli) {
       this.logger.info('Pre-warming Rhino (keepRhinoAlive=true)');
-      const started = await ensureRhinoRunning(this.config.rhinoCodeCli, this.config.rhinoCli, this.logger);
-      if (started) {
-        this.logger.info('Rhino pre-warm complete');
-      } else {
-        this.logger.warn('Rhino pre-warm failed - will retry on first job');
+      try {
+        const started = await ensureRhinoRunning(this.config.rhinoCodeCli, this.config.rhinoCli, this.logger);
+        if (started) {
+          this.logger.info('Rhino pre-warm complete');
+        } else {
+          this.logger.warn('Rhino pre-warm failed - will retry on first job');
+        }
+      } catch (error) {
+        if (!(error instanceof RhinoSessionLockedError)) throw error;
+        this.logger.warn({ error: error.message }, 'Rhino pre-warm blocked by session lock - will retry');
       }
     }
     
@@ -237,6 +243,7 @@ export class Processor {
           algorithm: algoPart,
         }, `[${env}] Job received from factory`);
         
+      await withRhinoSession(this.config.rhinoCodeCli || 'dry-run', async () => {
         try {
           const markStartedResp = await this.http.post('/api/design-processing/mark-started', {
             jobId: idPart
@@ -263,7 +270,7 @@ export class Processor {
           this.logger.debug({ keys }, 'next-job shape');
         } catch {}
 
-      await withRhinoSession(this.config.rhinoCodeCli || 'dry-run', async () => {
+        try {
     // Write input JSON to inbox. Filename: {algorithmName}_{designJobId}.json
   // Clean out all files in the inbox before writing new input
   try {
@@ -490,11 +497,17 @@ export class Processor {
           try { jobLogStream.end(); } catch {}
           this.logger.info({ id: idPart, objectId }, 'Finished processing');
         }
-        }, this.logger).catch(async (error: Error) => {
-          await this.reportResult(idPart, false, error.message, undefined, objectId);
+        } catch (error) {
+          await this.reportResult(idPart, false, error instanceof Error ? error.message : String(error), undefined, objectId);
           throw error;
-        });
+        }
+      }, this.logger);
       } catch (err: any) {
+        if (err instanceof RhinoSessionLockedError) {
+          this.logger.warn({ error: err.message }, 'Rhino session unavailable - will retry without claiming a job');
+          await sleep(intervalMs);
+          continue;
+        }
         // Enhanced error handling with detailed logging for better debugging
         const errorCode = err?.code || err?.response?.status || 'UNKNOWN';
         const errorName = err?.name || 'Error';

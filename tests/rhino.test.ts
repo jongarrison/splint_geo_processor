@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { fork, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -69,6 +71,85 @@ test('only recorded targets are owned and uncertain runs retain their safety loc
     else process.env.RHINO_CONTROL_DIR = original;
     if (adoption === undefined) delete process.env.RHINO_ALLOW_ATTACHED_RESTART;
     else process.env.RHINO_ALLOW_ATTACHED_RESTART = adoption;
+    fs.rmSync(directory, { recursive: true });
+  }
+});
+
+test('only one caller can reclaim an interrupted pre-dispatch session', { timeout: 10_000 }, async () => {
+  const { directory } = fixture();
+  const script = path.join(directory, 'contender.mjs');
+  const manager = new URL('../src/rhino/manager.ts', import.meta.url).href;
+  fs.writeFileSync(script, `
+import { RhinoSessionLockedError, withRhinoSession } from ${JSON.stringify(manager)};
+import { once } from 'node:events';
+try {
+  await withRhinoSession('unused', async () => {
+    const release = once(process, 'message');
+    process.send('acquired');
+    await release;
+  });
+} catch (error) {
+  if (!(error instanceof RhinoSessionLockedError)) throw error;
+  process.send('locked');
+} finally {
+  process.disconnect();
+}
+`);
+  const children: ReturnType<typeof start>[] = [];
+  function start() {
+    const child = fork(script, { execArgv: ['--import', 'tsx'], env: { ...process.env, RHINO_CONTROL_DIR: directory } });
+    const result = new Promise<unknown>((resolve, reject) => {
+      child.once('message', resolve);
+      child.once('error', reject);
+      child.once('exit', (code, signal) => reject(new Error(`Contender exited before responding: ${code ?? signal}`)));
+    });
+    const done = once(child, 'close');
+    return { child, result, done };
+  }
+  try {
+    const owner = start();
+    children.push(owner);
+    assert.equal(await owner.result, 'acquired');
+    const blocked = start();
+    children.push(blocked);
+    assert.equal(await blocked.result, 'locked');
+    await blocked.done;
+    owner.child.kill('SIGKILL');
+    await owner.done;
+
+    const contenders = [start(), start()];
+    children.push(...contenders);
+    const results = await Promise.all(contenders.map(contender => contender.result));
+    assert.deepEqual([...results].sort(), ['acquired', 'locked']);
+    contenders[results.indexOf('acquired')].child.send('release');
+    await Promise.all(contenders.map(contender => contender.done));
+    assert.equal(fs.existsSync(path.join(directory, 'rhino-session.lock')), false);
+  } finally {
+    for (const { child } of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+    await Promise.all(children.map(contender => contender.done));
+    fs.rmSync(directory, { recursive: true });
+  }
+});
+
+test('a reused Rhino PID does not block recovery of the previous instance', async () => {
+  const { directory } = fixture();
+  const original = process.env.RHINO_CONTROL_DIR;
+  const lockPath = path.join(directory, 'rhino-session.lock');
+  process.env.RHINO_CONTROL_DIR = directory;
+  try {
+    const record = await withRhinoSession('unused', async () => JSON.parse(fs.readFileSync(lockPath, 'utf8')));
+    assert.ok(record.owner.start);
+    fs.writeFileSync(lockPath, JSON.stringify({
+      ...record,
+      targets: [{ pid: process.pid, start: process.platform === 'win32' ? '630822816000000000' : 'Sat Jan  1 00:00:00 2000' }],
+      status: 'completion-unconfirmed',
+    }));
+    assert.equal(await withRhinoSession('unused', async () => 'recovered'), 'recovered');
+    assert.equal(fs.existsSync(lockPath), false);
+  } finally {
+    if (original === undefined) delete process.env.RHINO_CONTROL_DIR; else process.env.RHINO_CONTROL_DIR = original;
     fs.rmSync(directory, { recursive: true });
   }
 });
@@ -150,20 +231,37 @@ test('a stuck dispatch is bounded by the run deadline and keeps the safety lock'
   const { directory, logPath } = fixture();
   const original = process.env.RHINO_CONTROL_DIR;
   process.env.RHINO_CONTROL_DIR = directory;
+  const rhino = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  const rhinoExited = once(rhino, 'close');
   try {
+    await once(rhino, 'spawn');
     const cli = path.join(directory, 'hanging-rhinocode.cjs');
+    const lockPath = path.join(directory, 'rhino-session.lock');
     fs.writeFileSync(cli, `#!/usr/bin/env node
 if (process.argv[2] === 'list') {
-  console.log(JSON.stringify([{pipeId:'test-pipe',processId:123456}]));
+  console.log(JSON.stringify([{pipeId:'test-pipe',processId:${rhino.pid}}]));
 } else {
+  const fs = require('node:fs');
+  const lock = JSON.parse(fs.readFileSync(${JSON.stringify(lockPath)}, 'utf8'));
+  if (!lock.targets.some(target => target.pid === ${rhino.pid} && target.start)) process.exit(1);
+  fs.writeFileSync(${JSON.stringify(logPath)}, 'dispatch recorded before CLI start');
   setInterval(() => {}, 1000);
 }
 `, { mode: 0o755 });
     await assert.rejects(runRhinoOperation(cli, ['script', 'never-runs.py'], {
-      logPath, maxTimeoutMs: 200, noProgressTimeoutMs: 1000, inactivityTimeoutMs: 1000, pollMs: 5,
+      logPath, maxTimeoutMs: 500, noProgressTimeoutMs: 1000, inactivityTimeoutMs: 1000, pollMs: 5,
     }), (error: unknown) => error instanceof RhinoRunError && error.reason === 'max');
-    assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'rhino-session.lock'), 'utf8')).status, 'completion-unconfirmed');
+    assert.equal(fs.readFileSync(logPath, 'utf8'), 'dispatch recorded before CLI start');
+    assert.equal(JSON.parse(fs.readFileSync(lockPath, 'utf8')).status, 'completion-unconfirmed');
+    await assert.rejects(withRhinoSession(cli, async () => {}), /may still be running the previous job/);
+
+    rhino.kill();
+    await rhinoExited;
+    assert.equal(await withRhinoSession(cli, async () => 'recovered'), 'recovered');
+    assert.equal(fs.existsSync(lockPath), false);
   } finally {
+    if (rhino.exitCode === null && rhino.signalCode === null) rhino.kill();
+    await rhinoExited;
     if (original === undefined) delete process.env.RHINO_CONTROL_DIR; else process.env.RHINO_CONTROL_DIR = original;
     fs.rmSync(directory, { recursive: true });
   }

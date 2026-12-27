@@ -70,11 +70,18 @@ managing an existing instance with `RHINO_ALLOW_ATTACHED_RESTART=true`.
 
 An unconfirmed timeout or interrupted launcher retains
 `~/SplintFactoryFiles/control/rhino-session.lock` rather than risking overlapping
-jobs. Inspect the lock, stop the originating launcher and its Rhino run, then
-remove the lock only after confirming neither can still write job output.
-Unconfirmed runs leave their inbox/outbox files in place; the per-job processor
-log still resides in its archive directory. Collect those live files before cleanup.
-Do not delete an active lock or use a different `RHINO_CONTROL_DIR` to bypass it.
+jobs. The next caller automatically recovers a lock if the old launcher no
+longer owns it and all recorded Rhino processes have exited. Restarting Rhino
+is enough for a known, unconfirmed run; recovery does not terminate Rhino
+itself. The processor does not mark a job started while blocked by the lock.
+
+Legacy locks or locks whose previous run cannot be identified still require
+manual recovery. Stop the originating launcher and its Rhino run, then remove
+the lock only after confirming neither can still write job output. The per-job
+processor log remains in its archive directory. If you need the live
+inbox/outbox files, pause the processor and collect them before the next run.
+Keep `RHINO_CONTROL_DIR` local to the host and shared by its automation callers.
+Do not delete an active lock or change that directory to bypass it.
 Successful health probes are cleaned up; failed probe logs remain under the
 control directory for diagnosis. Inspect these before restarting a stuck host.
 

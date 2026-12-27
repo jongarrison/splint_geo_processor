@@ -7,6 +7,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { monitorRhinoRun, RhinoRunError, type RunMonitorOptions } from './run-monitor.js';
+import { acquireRhinoLock } from './session-lock.js';
+export { RhinoSessionLockedError } from './session-lock.js';
 const execFileAsync = promisify(execFile);
 const execAsync = promisify(exec);
 
@@ -22,7 +24,7 @@ export interface RhinoTarget {
 
 interface RhinoSession {
   cli: string;
-  id: string;
+  lock: Awaited<ReturnType<typeof acquireRhinoLock>>;
   target?: RhinoTarget;
   uncertain: boolean;
 }
@@ -90,38 +92,17 @@ export async function withRhinoSession<Result>(
   let release!: () => void;
   sessionQueue = new Promise<void>(resolve => { release = resolve; });
   await previous;
-  const lockPath = path.join(controlDir(), 'rhino-session.lock');
-  let acquired = false;
-  const session: RhinoSession = { cli, id: randomUUID(), uncertain: false };
   try {
-    fs.mkdirSync(controlDir(), { recursive: true });
-    let descriptor: number;
+    const directory = controlDir();
+    fs.mkdirSync(directory, { recursive: true });
+    const sessionId = randomUUID();
+    const lock = await acquireRhinoLock(path.join(directory, 'rhino-session.lock'), sessionId, logger);
+    const session: RhinoSession = { cli, lock, uncertain: false };
     try {
-      descriptor = fs.openSync(lockPath, 'wx');
-    } catch (error: any) {
-      if (error?.code === 'EEXIST') {
-        throw new Error(`Rhino is locked by another run or an unconfirmed previous run: ${lockPath}. Inspect the lock and stop that Rhino run before removing it.`);
-      }
-      throw error;
-    }
-    acquired = true;
-    try {
-      fs.writeFileSync(descriptor, JSON.stringify({ id: session.id, pid: process.pid, startedAt: new Date().toISOString() }));
-    } finally { fs.closeSync(descriptor); }
-    logger?.info({ sessionId: session.id }, 'Rhino session acquired');
-    return await sessions.run(session, operation);
-  } finally {
-    try {
-      if (acquired && session.uncertain) {
-        fs.writeFileSync(lockPath, JSON.stringify({
-          id: session.id, pid: process.pid, target: session.target, status: 'completion-unconfirmed',
-        }));
-        logger?.warn({ lockPath, target: session.target }, 'Rhino completion unconfirmed; retaining safety lock');
-      } else if (acquired) {
-        fs.unlinkSync(lockPath);
-      }
-    } finally { release(); }
-  }
+      logger?.info({ sessionId }, 'Rhino session acquired');
+      return await sessions.run(session, operation);
+    } finally { lock.release(session.uncertain); }
+  } finally { release(); }
 }
 
 /** Prevent a timed-out Rhino run from receiving another job before recovery. */
@@ -168,12 +149,14 @@ export async function executeRhinoCodeCli(
   options: { timeout?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
   logger?: { info: (obj: any, msg?: string) => void; warn: (obj: any, msg?: string) => void }
 ): Promise<{ stdout: string; stderr: string }> {
-  if (args[0] !== 'list' && !sessions.getStore()) {
+  const session = sessions.getStore();
+  if (args[0] !== 'list' && !session) {
     return withRhinoSession(rhinoCodeCli, () => executeRhinoCodeCli(rhinoCodeCli, args, options, logger), logger);
   }
   try {
     const { timeout = 30_000, env, signal } = options;
-    const target = args[0] === 'list' ? undefined : await sessionTarget(rhinoCodeCli, logger);
+    const target = session && args[0] !== 'list' ? await sessionTarget(rhinoCodeCli, logger) : undefined;
+    if (session && target) await session.lock.recordDispatch(target.processId, signal);
     const targetedArgs = target ? ['--rhino', target.pipeId, ...args] : args;
     logger?.info({ rhinoCodeCli, args: targetedArgs, timeout }, 'Executing rhinocode CLI');
     const { stdout, stderr } = await execFileAsync(rhinoCodeCli, targetedArgs, { timeout, env, signal });
