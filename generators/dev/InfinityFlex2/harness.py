@@ -44,29 +44,21 @@ def check_indicator_clearance(debug):
 
 def export_worn_reference(mesh, debug, fixture_path, object_id):
     from Rhino.Geometry import Point3d
+    from worn_reference import write_worn_reference
 
     rotation = debug["build_plate_rotation_transform"]
-
-    def coords(point):
-        return [point.X, point.Y, point.Z]
 
     def oriented(point):
         copy = Point3d(point)
         copy.Transform(rotation)
-        return coords(copy)
+        return copy
 
     proximal = debug["first_segment_line"]
     distal = debug["second_segment_line"]
     path = _OUTPUTS / f"DEV_InfinityFlex2_{object_id}.worn.json"
-    path.write_text(json.dumps({
-        "fixture": fixture_path.name,
-        "units": "mm",
-        "centerline": [oriented(proximal.PointAtStart), oriented(proximal.PointAtEnd),
-                       oriented(distal.PointAtEnd)],
-        "vertices": [coords(point) for point in mesh.Vertices],
-        "faces": [[face.A, face.B, face.C] if face.IsTriangle
-                  else [face.A, face.B, face.C, face.D] for face in mesh.Faces],
-    }), encoding="utf-8")
+    write_worn_reference(path, mesh, fixture_path.name, [
+        oriented(proximal.PointAtStart), oriented(proximal.PointAtEnd), oriented(distal.PointAtEnd),
+    ])
     report(f"Worn reference saved: {path}")
 
 
@@ -88,7 +80,14 @@ def main():
 
     inputs = []
     export_worn = "--worn-reference" in sys.argv[1:]
-    fixture_ids = [value.upper() for value in sys.argv[1:] if value != "--worn-reference"]
+    batch_mode = "--batch" in sys.argv[1:]
+    fixture_args = [value.upper() for value in sys.argv[1:] if value not in ("--worn-reference", "--batch")]
+    if batch_mode:
+        if export_worn or not 2 <= len(fixture_args) <= 18 or any(":" not in value for value in fixture_args):
+            raise ValueError("Use --batch LABEL:FIXTURE_ID LABEL:FIXTURE_ID [...].")
+        labels, fixture_ids = zip(*(value.split(":", 1) for value in fixture_args))
+    else:
+        fixture_ids = fixture_args
     if export_worn and not fixture_ids:
         raise ValueError("--worn-reference requires a fixture ID.")
     if any(not value.isascii() or not value.isalnum() for value in fixture_ids):
@@ -113,6 +112,24 @@ def main():
             inputs.append((path, path.stem, raw_data))
 
     import scriptcontext as sc
+
+    if batch_mode:
+        from prod_runner import run_production_job
+
+        result = run_production_job(InfinityFlex2.InfinityFlex2Generator(), {
+            "splints": [{"label": label, "inputs": measurements}
+                        for label, (_, _, measurements) in zip(labels, inputs)],
+        }, "TEST", "DEV_InfinityFlex2_Batch", str(_OUTPUTS))
+        if len(result.mesh) != len(labels):
+            raise RuntimeError("Batch mesh count does not match the requested splints.")
+        for mesh, label in zip(result.mesh, labels):
+            min_z = mesh.GetBoundingBox(True).Min.Z
+            if not -0.001 <= min_z <= 0.001:
+                raise RuntimeError(f"Splint {label} does not rest on world XY (min Z={min_z:.6f} mm).")
+            if not bk.bake(mesh, "DEV_InfinityFlex2Batch", (70, 190, 210), name=label):
+                raise RuntimeError(f"Could not preview splint {label}.")
+        sc.doc.Views.Redraw()
+        return
 
     for row_index, (path, object_id, raw_data) in enumerate(inputs):
         report("running InfinityFlex2Generator.generate: {0} (objectID {1})".format(

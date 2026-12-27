@@ -107,6 +107,20 @@ export async function runPipeline(input: PipelineInputs): Promise<PipelineOutput
   return withRhinoSession(input.rhinoCodeCli || 'dry-run', () => runPipelineInSession(input), input.logger);
 }
 
+export function geometryDeadlineMs(algorithm: string, params: unknown, baseMs: number): number {
+  if (algorithm !== 'InfinityFlex2') return baseMs;
+  try {
+    const decoded = typeof params === 'string' ? JSON.parse(params) : params;
+    const splints = decoded?.splints;
+    if (Array.isArray(splints) && splints.length >= 2 && splints.length <= 18) {
+      return baseMs + (splints.length - 1) * 30_000;
+    }
+  } catch {
+    return baseMs;
+  }
+  return baseMs;
+}
+
 async function runPipelineInSession(input: PipelineInputs): Promise<PipelineOutputs> {
   // Use baseName from caller -- it matches the inbox JSON filename stem,
   // which the GH Python script uses as jobname for output files.
@@ -222,7 +236,7 @@ async function runPipelineInSession(input: PipelineInputs): Promise<PipelineOutp
       logInfo('exec', { args, attemptNumber });
       const { stdout, stderr } = await runRhinoOperation(rhinoCodeCliPath, args, {
         logPath: ghLogPath,
-        maxTimeoutMs: Number(process.env.GH_MAX_TIMEOUT_MS || 120_000),
+        maxTimeoutMs: geometryDeadlineMs(input.algorithm, input.params, Number(process.env.GH_MAX_TIMEOUT_MS || 120_000)),
         noProgressTimeoutMs: Number(process.env.GH_NO_PROGRESS_TIMEOUT_MS || 30_000),
         inactivityTimeoutMs: Number(process.env.GH_INACTIVITY_TIMEOUT_MS || 90_000),
         outputReady: () => {

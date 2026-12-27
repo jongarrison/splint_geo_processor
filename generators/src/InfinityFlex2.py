@@ -3,6 +3,7 @@
 import json
 import math
 import os as _os
+import re
 from importlib import reload
 from typing import Callable, NamedTuple, TypeVar, Union, cast
 
@@ -94,34 +95,22 @@ class LineToBrepGravitationCLResult(NamedTuple):
 def joining_and_smoothing(
     oriented_splint: Brep,
     *,
+    preserve_small_lettering: bool = False,
     debug=None,
 ) -> JoiningAndSmoothingResult:
     """Produce the graph's smoothed mesh without modifying the oriented source Brep.
 
-    Keep the GH slider values and unwired defaults together here so another smoothing
-    strategy can replace this stage without changing its inputs or named output.
+    Keep the GH defaults for a standalone splint; use a finer wrap for batch lettering.
     """
-    target_edge_length_mm = 0.12
-    smoothing_iterations = 8
     if (oriented_splint is None or not oriented_splint.IsValid
             or not oriented_splint.IsSolid or not oriented_splint.IsManifold):
         raise ValueError("Joining and smoothing requires a valid closed manifold splint.")
     parameters = ShrinkWrapParameters()
-    parameters.TargetEdgeLength = target_edge_length_mm
-    parameters.SmoothingIterations = smoothing_iterations
     parameters.Offset = 0.0
     parameters.PolygonOptimization = 10
     parameters.FillHolesInInputObjects = True
     data = debug if debug is not None else {}
-    data["shrinkwrap_settings"] = {
-        "target_edge_length_mm": parameters.TargetEdgeLength,
-        "smoothing_iterations": parameters.SmoothingIterations,
-        "offset_mm": parameters.Offset,
-        "polygon_optimization_percent": parameters.PolygonOptimization,
-        "fill_holes_in_input_objects": parameters.FillHolesInInputObjects,
-    }
     data["shrinkwrap_input_volume_mm3"] = oriented_splint.GetVolume()
-    log("InfinityFlex2: ShrinkWrap settings: {0}".format(data["shrinkwrap_settings"]))
     # Wrap one combined mesh; filling separate Brep face meshes can seal the finger bore.
     pieces = Mesh.CreateFromBrep(oriented_splint.DuplicateBrep(), MeshingParameters.QualityRenderMesh)
     if pieces is None or len(pieces) == 0:
@@ -136,26 +125,42 @@ def joining_and_smoothing(
     data["shrinkwrap_input_naked_edge_chains"] = len(naked_edges) if naked_edges is not None else 0
     log("InfinityFlex2: ShrinkWrap input mesh: closed={0}, naked edge chains={1}.".format(
         source_mesh.IsClosed, data["shrinkwrap_input_naked_edge_chains"]))
-    # The static mesh-list overload is ambiguous in Rhino's Python binding.
-    mesh = source_mesh.ShrinkWrap(parameters)
-    if mesh is None:
-        raise RuntimeError("InfinityFlex2: ShrinkWrap returned no mesh.")
-    data["final_smooth_splint"] = mesh
-    manifold, consistently_oriented, has_boundary = mesh.IsManifold(True)
-    quality = {
-        "valid": mesh.IsValid,
-        "closed": mesh.IsClosed,
-        "manifold": manifold,
-        "consistently_oriented": consistently_oriented,
-        "has_boundary": has_boundary,
-        "disjoint_count": mesh.DisjointMeshCount,
-        "vertices": mesh.Vertices.Count,
-        "faces": mesh.Faces.Count,
-    }
-    data["shrinkwrap_mesh_quality"] = quality
-    log("InfinityFlex2: ShrinkWrap mesh: {0}".format(quality))
-    if (not quality["valid"] or not quality["closed"] or not manifold
-            or not consistently_oriented or has_boundary or quality["disjoint_count"] != 1):
+    profiles = ((0.085, 2), (0.1, 4)) if preserve_small_lettering else ((0.12, 8),)
+    for edge_length, iterations in profiles:
+        parameters.TargetEdgeLength = edge_length
+        parameters.SmoothingIterations = iterations
+        data["shrinkwrap_settings"] = {
+            "target_edge_length_mm": parameters.TargetEdgeLength,
+            "smoothing_iterations": parameters.SmoothingIterations,
+            "offset_mm": parameters.Offset,
+            "polygon_optimization_percent": parameters.PolygonOptimization,
+            "fill_holes_in_input_objects": parameters.FillHolesInInputObjects,
+        }
+        log("InfinityFlex2: ShrinkWrap settings: {0}".format(data["shrinkwrap_settings"]))
+        # The static mesh-list overload is ambiguous in Rhino's Python binding.
+        mesh = source_mesh.ShrinkWrap(parameters)
+        if mesh is None:
+            raise RuntimeError("InfinityFlex2: ShrinkWrap returned no mesh.")
+        data["final_smooth_splint"] = mesh
+        manifold, consistently_oriented, has_boundary = mesh.IsManifold(True)
+        quality = {
+            "valid": mesh.IsValid,
+            "closed": mesh.IsClosed,
+            "manifold": manifold,
+            "consistently_oriented": consistently_oriented,
+            "has_boundary": has_boundary,
+            "disjoint_count": mesh.DisjointMeshCount,
+            "vertices": mesh.Vertices.Count,
+            "faces": mesh.Faces.Count,
+        }
+        data["shrinkwrap_mesh_quality"] = quality
+        log("InfinityFlex2: ShrinkWrap mesh: {0}".format(quality))
+        if (quality["valid"] and quality["closed"] and manifold and consistently_oriented
+                and not has_boundary and quality["disjoint_count"] == 1):
+            break
+        if preserve_small_lettering and iterations == profiles[0][1]:
+            log("InfinityFlex2: fine ShrinkWrap did not produce one closed manifold mesh; retrying.")
+    else:
         raise RuntimeError("InfinityFlex2: ShrinkWrap did not produce one valid closed manifold mesh.")
     properties = VolumeMassProperties.Compute(mesh)
     if properties is None:
@@ -347,6 +352,12 @@ def id_embossing_gun(
     success, curves, _points = Intersection.BrepBrep(
         finished_splint_brep, section_surface, tolerance)
     sections = list(curves) if curves is not None else []
+    if not sections:
+        # Re-centering the finite panel on the raised origin can move it above the wall.
+        log("InfinityFlex2: ID panel found no curves; extending the section in the same plane.")
+        success, curves, _points = Intersection.BrepPlane(
+            finished_splint_brep, Plane(origin, Vector3d.XAxis), tolerance)
+        sections = list(curves) if curves is not None else []
     data["id_section_curves"] = sections
     if not success or not sections or not all(curve.IsValid for curve in sections):
         raise RuntimeError("InfinityFlex2: no valid ID section curves.")
@@ -715,7 +726,7 @@ class InfinityFlex2Generator(SplintGenerator):
 
     GEO_ALGORITHM_NAME = "InfinityFlex2"
 
-    def generate(self, raw_data, object_id, debug=None, stop_after=None):
+    def generate(self, raw_data, object_id, debug=None, stop_after=None, *, label=None):
         """Build the named phases and return a smoothed mesh plus its source Brep.
 
         Keep patient-input extraction and explicit inter-phase wiring here. The harness
@@ -723,6 +734,8 @@ class InfinityFlex2Generator(SplintGenerator):
         """
         if not isinstance(raw_data, dict):
             raise TypeError("raw_data must be a decoded measurements object.")
+        if "splints" in raw_data:
+            return self._generate_batch(raw_data["splints"], object_id)
 
         distance_keys = ("proximal_inter_phalanx_distance_mm", "distal_inter_phalanx_distance_mm")
         length_keys = ("proximal_phalanx_length_mm", "distal_phalanx_length_mm")
@@ -867,14 +880,15 @@ class InfinityFlex2Generator(SplintGenerator):
         embossed = _run_phase(
             tracker, 12.0, "ID embossing gun", id_embossing_gun, debug,
             finished_splint_brep=comfort.comfort_trimmed_splint_brep,
-            object_id=object_id,
+            object_id=f"{object_id}\n{label}" if label is not None else object_id,
             wall_thickness_mm=wall_thickness,
             projection_centroid=orientation.joint_centroid,
             mid_r=preform.mid_r,
             projection_origin_z_factor=0.3,
             north_star_nudge_mm=100.0,
-            lower_angle_from_lip_degrees=-15.0,
-            text_size=2.7,
+            # The two-line batch mark needs more clearance from the lip on small DIP splints.
+            lower_angle_from_lip_degrees=-27.0 if label is not None else -15.0,
+            text_size=2.0 if label is not None else 2.7,
             extrusion_depth_factor=0.5,
         )
         slitted = _run_phase(
@@ -892,6 +906,7 @@ class InfinityFlex2Generator(SplintGenerator):
         smoothed = _run_phase(
             tracker, 15.0, "joining and smoothing", joining_and_smoothing, debug,
             oriented_splint=build_plate.oriented_splint,
+            preserve_small_lettering=label is not None,
         )
         return SplintResult(
             mesh=smoothed.final_smooth_splint,
@@ -903,3 +918,46 @@ class InfinityFlex2Generator(SplintGenerator):
                 "mid_radius_mm": preform.mid_r,
             },
         )
+
+    def _generate_batch(self, splints, object_id):
+        if not isinstance(splints, list) or not 2 <= len(splints) <= 18:
+            raise ValueError("Flex 2 batch requires 2 to 18 splints.")
+
+        meshes = []
+        labels = []
+        plate_size = 250.0
+        gap = 5.0
+        next_x, next_y, row_height = gap, gap, 0.0
+        for index, splint in enumerate(splints, start=1):
+            label = splint.get("label") if isinstance(splint, dict) else None
+            if not isinstance(label, str) or not re.fullmatch(r"(?=.*[A-Z0-9])[A-Z0-9-]{1,4}", label):
+                raise ValueError(f"Splint {index}: invalid embossing label.")
+            inputs = splint.get("inputs")
+            if not isinstance(inputs, dict) or "splints" in inputs:
+                raise ValueError(f"Splint {index} ({label}): expected Flex 2 measurements.")
+            log(f"Generating {index} of {len(splints)} ({label})")
+            try:
+                mesh = self.generate(inputs, object_id, label=label).mesh.DuplicateMesh()
+            except Exception as error:
+                raise RuntimeError(f"Splint {index} ({label}) failed: {error}") from error
+            bounds = mesh.GetBoundingBox(True)
+            width, height = bounds.Max.X - bounds.Min.X, bounds.Max.Y - bounds.Min.Y
+            if not bounds.IsValid or width > plate_size - 2 * gap:
+                raise ValueError(f"Splint {index} ({label}) does not fit the build plate.")
+            if next_x + width + gap > plate_size:
+                next_x, next_y, row_height = gap, next_y + row_height + gap, 0.0
+            if next_y + height + gap > plate_size:
+                raise ValueError(f"Batch does not fit the build plate at splint {index} ({label}).")
+            if not mesh.Translate(next_x - bounds.Min.X, next_y - bounds.Min.Y, -bounds.Min.Z):
+                raise RuntimeError(f"Could not place splint {index} ({label}) on the build plate.")
+            meshes.append(mesh)
+            labels.append(label)
+            next_x += width + gap
+            row_height = max(row_height, height)
+        return SplintResult(mesh=meshes, solid=None, metadata={
+            "algorithm": self.GEO_ALGORITHM_NAME,
+            "object_id": object_id,
+            "status": "smoothed_mesh",
+            "member_count": len(meshes),
+            "labels": labels,
+        })

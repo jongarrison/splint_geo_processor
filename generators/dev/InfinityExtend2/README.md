@@ -14,3 +14,9 @@ Use a scratch Rhino document in millimeters. The dev launcher clears existing ba
 3. Run `../_devkit/run_harness.sh "$PWD/compare.py" JWA3 RDAQ` from this directory. Expect two columns in that order, each with a mesh in both the Grasshopper and Python rows. The viewer translates preview copies only and labels missing exports rather than silently skipping them.
 
 To fetch more fixtures into `test-fixtures` without overwriting existing files, run `node scripts/fetch-finger-fixtures.cjs InfinityExtend <ID> [...]` from the processor root with the production API key configured. From this directory, run `./run.sh <ID> [...]` to preview those fixtures without changing the default batch. Pass the same IDs after the comparison script path to choose the column order. The comparison viewer does not execute Grasshopper or judge geometric parity; it is for visual inspection of the exported results.
+
+For illustration, run `./run.sh ILL2 --worn-reference` from this directory.
+This mode runs the Python generator without the legacy comparison and writes
+`outputs/DEV_InfinityExtend2_ILL2.worn.json`: the finished mesh and placement
+centerline in the same millimeter frame. For a series, run `./run.sh ILS4 --worn-reference`;
+the harness writes one reference per angle and an ordered `.series.json` manifest.

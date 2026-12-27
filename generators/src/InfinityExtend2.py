@@ -178,8 +178,10 @@ def orienting_to_build_plate(splint_body: Brep, proximal_cut_line: LineCurve, *,
     floor_anchor = Point3d(pivot.X, pivot.Y, 0.0)
     bounds = flat_splint.GetBoundingBox(True)
     if -bounds.Min.Z > bounds.Max.Z:
-        if not flat_splint.Transform(Transform.Rotation(math.pi, Vector3d.YAxis, floor_anchor)):
+        flip = Transform.Rotation(math.pi, Vector3d.YAxis, floor_anchor)
+        if not flat_splint.Transform(flip):
             raise RuntimeError("Could not turn the splint above the build plate.")
+        transform = flip * transform
         bounds = flat_splint.GetBoundingBox(True)
     document = RhinoDoc.ActiveDoc
     tolerance = document.ModelAbsoluteTolerance if document is not None else 0.001
@@ -187,6 +189,7 @@ def orienting_to_build_plate(splint_body: Brep, proximal_cut_line: LineCurve, *,
     if tolerance < abs(bounds.Min.Z) <= seating_tolerance:
         if not flat_splint.Translate(Vector3d(0.0, 0.0, -bounds.Min.Z)):
             raise RuntimeError("Could not seat the proximal cut at build-plate height.")
+        transform = Transform.Translation(0.0, 0.0, -bounds.Min.Z) * transform
         log(f"InfinityExtend2: proximal bed seating correction {-bounds.Min.Z:.6f} mm.")
         bounds = flat_splint.GetBoundingBox(True)
     if (not flat_splint.IsValid or not flat_splint.IsSolid or not flat_splint.IsManifold
@@ -196,6 +199,8 @@ def orienting_to_build_plate(splint_body: Brep, proximal_cut_line: LineCurve, *,
     result = BuildPlateResult(flat_splint, floor_anchor)
     PhaseTracker(debug=debug, stop_after=stop_after, log_fn=log).log_phase(
         14, "Orient to build plate", **result._asdict())
+    if debug is not None:
+        debug["build_plate_transform"] = transform
     return result
 
 

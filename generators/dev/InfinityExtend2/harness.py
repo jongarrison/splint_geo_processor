@@ -473,6 +473,41 @@ def check_direction_indicator(algorithm, body, bands, oriented, body_debug, debu
     return preview, volume - solid.GetVolume()
 
 
+def export_worn_fixture(algorithm, filename):
+    from Rhino.Geometry import Point3d, Transform
+    import worn_reference
+
+    reload(worn_reference)
+
+    fixture = json.loads((_ROOT / "test-fixtures" / filename).read_text(encoding="utf-8"))
+    raw_data = json.loads(fixture["params"])
+    object_id = fixture["metadata"]["objectId"]
+    debug = {}
+    result = algorithm.InfinityExtend2Generator().generate(raw_data, object_id, debug=debug)
+    angles = result.metadata["flexion_degrees"]
+    if any(len(debug[key]) != len(angles) for key in ("finished_meshes", "members", "radial_anchors")):
+        raise RuntimeError("Finished meshes, frames, and angles must match.")
+    references = []
+    for mesh, member, target, angle in zip(debug["finished_meshes"], debug["members"],
+                                           debug["radial_anchors"], angles):
+        placement = Transform.Translation(target - member["floor_anchor"]) * member["build_plate_transform"]
+        proximal = member["first_segment_line"]
+        distal = member["second_segment_line"]
+        centerline = [Point3d(point) for point in
+                      (proximal.PointAtStart, proximal.PointAtEnd, distal.PointAtEnd)]
+        for point in centerline:
+            point.Transform(placement)
+        suffix = f"_{angle:g}" if len(angles) > 1 else ""
+        path = _OUTPUTS / f"DEV_InfinityExtend2_{object_id}{suffix}.worn.json"
+        worn_reference.write_worn_reference(path, mesh, filename, centerline, angle)
+        references.append(path.name)
+        report(f"Worn reference saved: {path}")
+    if len(references) > 1:
+        manifest = _OUTPUTS / f"DEV_InfinityExtend2_{object_id}.series.json"
+        manifest.write_text(json.dumps({"fixture": filename, "members": references}), encoding="utf-8")
+        report(f"Series manifest saved: {manifest}")
+
+
 def main():
     """Keep fixture IO, original-code comparison, and preview baking outside the algorithm."""
     import scriptcontext as sc
@@ -480,6 +515,12 @@ def main():
     reload(InfinityFlex2)
     import InfinityExtend2
     reload(InfinityExtend2)
+    if "--worn-reference" in sys.argv[1:]:
+        ids = [value.upper() for value in sys.argv[1:] if value != "--worn-reference"]
+        if len(ids) != 1 or not ids[0].isascii() or not ids[0].isalnum():
+            raise ValueError("--worn-reference requires one ASCII alphanumeric fixture ID.")
+        export_worn_fixture(InfinityExtend2, f"InfinityExtend_{ids[0]}.fixture.json")
+        return
     import SplintMeshes2
     reload(SplintMeshes2)
     from splint_generator import StopAfterPhase

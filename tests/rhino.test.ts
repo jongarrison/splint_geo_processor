@@ -6,7 +6,17 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { monitorRhinoRun, RhinoRunError } from '../src/rhino/run-monitor.js';
 import { canManageRhinoTarget, markRhinoRunUncertain, parseRhinoTargets, runRhinoOperation, selectRhinoTarget, withRhinoSession } from '../src/rhino/manager.js';
-import { runPipeline } from '../src/processors/pipeline.js';
+import { geometryDeadlineMs, runPipeline } from '../src/processors/pipeline.js';
+
+test('only Flex 2 batches receive additional geometry time per member', () => {
+  const base = 120_000;
+  const batch = { splints: Array(18).fill({}) };
+  assert.equal(geometryDeadlineMs('InfinityFlex2', JSON.stringify(batch), base), 630_000);
+  assert.equal(geometryDeadlineMs('InfinityFlex2', { splints: [{}, {}] }, base), 150_000);
+  assert.equal(geometryDeadlineMs('InfinityFlex2', { splints: Array(19).fill({}) }, base), base);
+  assert.equal(geometryDeadlineMs('InfinityFlex2', {}, base), base);
+  assert.equal(geometryDeadlineMs('InfinityExtend2', batch, base), base);
+});
 
 test('discovery validates the real RhinoCode processId schema', () => {
   const targets = parseRhinoTargets('RhinoCode\n[{"pipeId":"pipe-1","processId":123,"processVersion":"8.36"}]');

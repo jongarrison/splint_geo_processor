@@ -18,6 +18,19 @@ This is a working development conversion, not clinical or production certificati
 
 ## Running and Inspecting
 
+To preview and export one batch using local fixtures, run from this directory:
+
+```sh
+TIMEOUT=660 ./run.sh --batch MWMW:3VVD R-IF:XK83
+```
+
+The harness uses the production generator and exporter. Expect two separate meshes on
+the plate, each marked `TEST` and its own second-line label, in one
+`outputs/DEV_InfinityFlex2_Batch.3mf`. Check the inside of the small DIP fixture
+(`3VVD`) in the exported mesh: both lines should be readable without breaking the rim.
+Pass up to 18 `LABEL:FIXTURE_ID` pairs to check the layout at capacity. The harness
+does not submit a job or slice the result.
+
 For a legacy comparison, use a scratch Rhino document in millimeters. From this directory,
 run the Python harness with IDs from `test-fixtures`, capture each matching legacy export,
 then open the comparison in the same order:
@@ -347,8 +360,9 @@ phase-4 `projection_centroid=joint_centroid`; phase-1 `mid_r`;
 `projected_letters_debug` (`list[Brep]`, a required named output).
 
 Raise the projection origin by factor*mid_r in world Z. Reposition a finite +X-facing
-center slice, retaining its bbox-center X and replacing Y/Z with the raised origin's.
-Intersect the comfort-trimmed body and choose the globally closest section point to
+center slice at the raised origin. If the finite panel returns no curves, intersect
+the same plane without panel bounds; raising the panel can put its lower edge above
+the wall. Choose the globally closest section point on the comfort-trimmed body to
 `(sliceX, 100, 100)`; these are absolute north-star Y/Z coordinates, not origin offsets.
 Consider every section piece and reject distinct tied minima within document tolerance.
 
@@ -391,7 +405,8 @@ Function: `orienting_to_build_plate`.
 Reverse a copied tip slant, matching Grasshopper Flip Curve. Measure its oriented XZ angle
 to +X and rotate a copied body about -Y through the reversed start (original end).
 The reference becomes +X-parallel and its pivot stays fixed. The graph only rotates:
-**there is no Z=0 translation**, so bed-height placement remains unresolved.
+phase 14 does not translate in Z. After smoothing, batch layout seats each finished
+mesh independently on world XY (minimum Z=0) without changing its orientation.
 
 ### 15 - Joining And Smoothing
 
@@ -401,8 +416,10 @@ Function: `joining_and_smoothing`.
 
 **Output:** `JoiningAndSmoothingResult.final_smooth_splint` (`Mesh`).
 
-Use internal constants target edge length 0.12 mm and 8 smoothing iterations. Explicitly
-set the inspected Grasshopper defaults: offset 0, optimization 10%, FillHoles=True
+For standalone splints, use a 0.12 mm target edge length and 8 smoothing iterations.
+For batch splints, use 0.085 mm and 2 iterations to preserve the smaller two-line mark.
+If that wrap fails the closed-manifold check, retry at 0.10 mm and 4 iterations.
+Both use the inspected Grasshopper defaults: offset 0, optimization 10%, FillHoles=True
 (RhinoCommon defaults the latter to False).
 
 Mesh a copied Brep with `MeshingParameters.Default`, append **all face meshes into one

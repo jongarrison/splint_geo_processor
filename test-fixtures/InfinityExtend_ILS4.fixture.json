@@ -1,0 +1,5 @@
+{
+  "algorithm": "InfinityExtend2",
+  "params": "{\"root_circumference_mm\":65,\"mid_circumference_mm\":66,\"tip_circumference_mm\":60,\"contracture_flexion_start\":40,\"contracture_flexion_end\":10,\"contracture_flexion_count\":4,\"proximal_phalanx_length_mm\":44,\"distal_phalanx_length_mm\":28,\"show_dip_directions\":false}",
+  "metadata": { "objectId": "ILS4" }
+}
